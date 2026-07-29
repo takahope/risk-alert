@@ -38,6 +38,6 @@ const CONFIG = {
       ? `subject:"${this.SUBJECT_KEYWORDS[0]}"`
       : `{${this.SUBJECT_KEYWORDS.map(k => `subject:"${k}"`).join(' ')}}`;
     
-    return `${fromClause} ${subjectClause} is:unread`;
+    return `${fromClause} ${subjectClause} newer_than:30d is:unread`;
   }
 };

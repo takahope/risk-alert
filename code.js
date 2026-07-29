@@ -1222,6 +1222,9 @@ function processIncomingEmails() {
   
   let query = `${fromClause} ${subjectClause}`;
   
+  // 加入時間限制，避免開啟「掃描已讀信件」時搜尋範圍過大導致超時 (預設掃描近 30 天)
+  query += ` newer_than:30d`;
+  
   // 如果設定 A2="否" (預設)，則只抓未讀；若 A2="是"，則不加限制(會掃描所有信，靠 MessageID 去重)
   if (!settings.scanRead) {
     query += ` is:unread`;
