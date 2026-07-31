@@ -23,7 +23,17 @@ const CONFIG = {
   
   GOOGLE_CHAT_WEBHOOK_URL: 'https://chat.googleapis.coWEfRqtgS9oggV4qis8',
 
-  // [新增] 互動信按鈕連結的 HMAC 簽章金鑰，請替換為一段隨機字串（勿外洩、勿提交真實值）
+  // ========== 互動信相關設定 ==========
+  
+  // [新增] Web App 部署網址（互動信按鈕會使用此固定網址）
+  // ⚠️ 重新部署後請更新此網址，確保與最新部署的 ID 一致
+  // 取得方式：部署 → 管理部署 → 複製「網頁應用程式」網址
+  WEB_APP_URL: 'https://script.google.com/a/macros/as.edu.tw/s/AKfycbww0JBQ/exec',
+  
+  // [新增] 互動信按鈕連結的 HMAC 簽章金鑰
+  // ⚠️ 請替換為隨機字串（勿外洩、勿提交真實值到公開儲存庫）
+  // 產生方式：在瀏覽器 console 執行以下指令
+  // Array.from(crypto.getRandomValues(new Uint8Array(32))).map(b => b.toString(16).padStart(2, '0')).join('')
   ACTION_SECRET: 'REPLACE_WITH_RANDOM_SECRET',
   
   // [修改] 搜尋語法：支援多個寄件者和多個標題關鍵字

@@ -40,8 +40,16 @@ function doGet(e) {
 
 /**
  * 取得本 Web App 的 /exec 網址，用於組合互動信按鈕連結
+ * 優先使用 CONFIG.WEB_APP_URL（固定網址），確保觸發器執行時網址一致
  */
 function getWebAppUrl() {
+  // 優先使用 env.js 中的固定網址
+  if (CONFIG.WEB_APP_URL && CONFIG.WEB_APP_URL.trim() !== '') {
+    return CONFIG.WEB_APP_URL.trim();
+  }
+  
+  // 回退至動態取得（可能因觸發器版本不同而不一致）
+  console.warn('⚠️ 未設定 CONFIG.WEB_APP_URL，使用動態取得的網址（可能不穩定）');
   return ScriptApp.getService().getUrl();
 }
 
@@ -2262,4 +2270,205 @@ function testShowCurrentSettings() {
   console.log(`  標題關鍵字: ${CONFIG.SUBJECT_KEYWORDS.join(', ')}`);
   console.log('');
   console.log('='.repeat(60));
+}
+
+
+// ==========================================
+// 7. 觸發器版本測試與驗證
+// ==========================================
+
+/**
+ * 測試觸發器執行時使用的部署版本
+ * 執行方式：
+ * 1. 手動執行：在編輯器中選擇此函式並點「執行」
+ * 2. 觸發器執行：讓觸發器自動執行後，查看 SystemLogs 的記錄
+ */
+function testTriggerDeploymentVersion() {
+  console.log('='.repeat(60));
+  console.log('🔍 觸發器版本檢查');
+  console.log('='.repeat(60));
+  console.log('');
+  
+  // 取得執行環境資訊
+  const scriptId = ScriptApp.getScriptId();
+  const dynamicUrl = ScriptApp.getService().getUrl();
+  const configUrl = CONFIG.WEB_APP_URL || '（未設定）';
+  const finalUrl = getWebAppUrl();
+  
+  console.log('【執行環境資訊】');
+  console.log(`Script ID: ${scriptId}`);
+  console.log(`執行時間: ${new Date().toLocaleString('zh-TW', {timeZone: 'Asia/Taipei'})}`);
+  console.log('');
+  
+  console.log('【網址資訊】');
+  console.log(`動態取得 (ScriptApp): ${dynamicUrl}`);
+  console.log(`CONFIG 設定: ${configUrl}`);
+  console.log(`最終使用 (getWebAppUrl): ${finalUrl}`);
+  console.log('');
+  
+  // 提取部署 ID
+  const extractDeploymentId = (url) => {
+    const match = url.match(/\/s\/([^\/\?]+)/);
+    return match ? match[1] : '未知';
+  };
+  
+  const dynamicDeployId = extractDeploymentId(dynamicUrl);
+  const configDeployId = extractDeploymentId(configUrl);
+  const finalDeployId = extractDeploymentId(finalUrl);
+  
+  console.log('【部署 ID】');
+  console.log(`動態取得的部署 ID: ${dynamicDeployId}`);
+  console.log(`CONFIG 設定的部署 ID: ${configDeployId}`);
+  console.log(`最終使用的部署 ID: ${finalDeployId}`);
+  console.log('');
+  
+  // 檢查一致性
+  const allMatch = (dynamicDeployId === configDeployId) && (configDeployId === finalDeployId);
+  const configMatch = (configDeployId === finalDeployId);
+  
+  console.log('【一致性檢查】');
+  console.log(`所有網址一致: ${allMatch ? '✅ 是' : '❌ 否'}`);
+  console.log(`CONFIG 與實際使用一致: ${configMatch ? '✅ 是' : '❌ 否'}`);
+  console.log('');
+  
+  // 檢查 ACTION_SECRET
+  const secret = CONFIG.ACTION_SECRET || '';
+  const isDefault = secret === 'REPLACE_WITH_RANDOM_SECRET' || secret === '';
+  
+  console.log('【安全性檢查】');
+  console.log(`ACTION_SECRET 長度: ${secret.length} 字元`);
+  console.log(`是否為預設值: ${isDefault ? '❌ 是（不安全）' : '✅ 否'}`);
+  console.log('');
+  
+  // 測試互動信按鈕生成
+  const testMsgId = 'TEST_MSG_' + Date.now();
+  const testStatus = '已處理';
+  const testPayload = `${testMsgId}|${testStatus}`;
+  const testToken = makeActionToken(testPayload);
+  
+  const buttonParams = [
+    'action=usageReply',
+    'status=' + encodeURIComponent(testStatus),
+    'msgId=' + encodeURIComponent(testMsgId),
+    'op=test@as.edu.tw',
+    'token=' + encodeURIComponent(testToken)
+  ];
+  const testButtonUrl = finalUrl + '?' + buttonParams.join('&');
+  
+  console.log('【互動信按鈕測試】');
+  console.log(`測試按鈕網址:\n${testButtonUrl}`);
+  console.log('');
+  
+  // 總結
+  console.log('='.repeat(60));
+  console.log('📊 診斷結果');
+  console.log('='.repeat(60));
+  console.log('');
+  
+  const issues = [];
+  const warnings = [];
+  
+  if (configUrl === '（未設定）') {
+    warnings.push('⚠️ 未設定 CONFIG.WEB_APP_URL（建議設定以確保網址穩定）');
+  }
+  
+  if (!allMatch && configUrl !== '（未設定）') {
+    warnings.push('⚠️ 動態網址與 CONFIG 不一致（可能是舊部署，建議更新 CONFIG.WEB_APP_URL）');
+  }
+  
+  if (isDefault) {
+    issues.push('❌ ACTION_SECRET 仍為預設值（不安全，請改為隨機字串）');
+  }
+  
+  if (dynamicDeployId === '未知') {
+    issues.push('❌ 無法取得部署 ID（可能未正確部署為 Web App）');
+  }
+  
+  if (issues.length === 0 && warnings.length === 0) {
+    console.log('✅ 所有檢查通過！觸發器版本設定正確。');
+  } else {
+    if (issues.length > 0) {
+      console.log('❌ 發現以下問題：');
+      issues.forEach(issue => console.log(`   ${issue}`));
+      console.log('');
+    }
+    if (warnings.length > 0) {
+      console.log('⚠️ 發現以下警告：');
+      warnings.forEach(warning => console.log(`   ${warning}`));
+      console.log('');
+    }
+  }
+  
+  console.log('建議動作：');
+  if (configUrl === '（未設定）') {
+    console.log('1. 在 env.js 的 CONFIG 中加入:');
+    console.log(`   WEB_APP_URL: '${dynamicUrl}',`);
+  } else if (!allMatch) {
+    console.log('1. 更新 env.js 的 CONFIG.WEB_APP_URL 為:');
+    console.log(`   WEB_APP_URL: '${dynamicUrl}',`);
+    console.log('2. 儲存後重新部署');
+  }
+  
+  if (isDefault) {
+    console.log('2. 修改 env.js 的 CONFIG.ACTION_SECRET 為隨機字串');
+    console.log('   產生方式：在瀏覽器 console 執行');
+    console.log("   Array.from(crypto.getRandomValues(new Uint8Array(32))).map(b => b.toString(16).padStart(2, '0')).join('')");
+  }
+  
+  console.log('');
+  console.log('='.repeat(60));
+  
+  // 寫入測試記錄到 SystemLogs（方便觀察觸發器執行時的版本）
+  try {
+    const executionType = Session.getActiveUser().getEmail() ? '手動執行' : '觸發器執行';
+    logExecutionResult(
+      'TEST',
+      `觸發器版本測試 - ${executionType}`,
+      `部署 ID: ${finalDeployId}`,
+      `動態: ${dynamicDeployId} | 設定: ${configDeployId} | 使用: ${finalDeployId}`,
+      '',
+      Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm:ss"),
+      '',
+      '',
+      '',
+      ''
+    );
+    console.log('✅ 測試記錄已寫入 SystemLogs 工作表');
+  } catch (e) {
+    console.log('⚠️ 無法寫入 SystemLogs: ' + e.message);
+  }
+}
+
+/**
+ * 簡化版觸發器測試（只記錄到 Log，不輸出 console）
+ * 適合加入到實際的觸發器流程中
+ */
+function logTriggerVersion() {
+  try {
+    const dynamicUrl = ScriptApp.getService().getUrl();
+    const configUrl = CONFIG.WEB_APP_URL || '未設定';
+    const finalUrl = getWebAppUrl();
+    
+    const extractId = (url) => {
+      const match = url.match(/\/s\/([^\/\?]+)/);
+      return match ? match[1] : '未知';
+    };
+    
+    const info = `動態:${extractId(dynamicUrl)} | 設定:${extractId(configUrl)} | 使用:${extractId(finalUrl)}`;
+    
+    logExecutionResult(
+      'INFO',
+      '觸發器版本記錄',
+      '部署 ID 追蹤',
+      info,
+      '',
+      Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm:ss"),
+      '',
+      '',
+      '',
+      ''
+    );
+  } catch (e) {
+    console.error('記錄觸發器版本失敗: ' + e.message);
+  }
 }
