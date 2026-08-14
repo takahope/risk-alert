@@ -362,7 +362,7 @@ function buildActionButton(label, color, status, msgId, op, isTest, testId) {
 
 /**
  * 產生互動確認信的 HTML 內容
- * @param {Object} opts - { warningName, matchedAsset, originalMessage, op, isTest, testId }
+ * @param {Object} opts - { warningName, matchedAsset, originalMessage, op, isTest, testId, reminderType }
  */
 function buildInteractiveNotifyHtml(opts) {
   const warningName = escapeHtmlForEmail(opts.warningName);
@@ -389,6 +389,23 @@ function buildInteractiveNotifyHtml(opts) {
     ? `<div style="background:#fff3cd; color:#8a6d00; padding:10px 14px; border-radius:6px; margin-bottom:16px; font-size:14px;">這是一封<strong>測試互動信</strong>。第一個有效點擊會將「將回覆給原始寄件者的內容」模擬寄到 ${escapeHtmlForEmail(CONFIG.PERSON_A_EMAIL)}；同一輪測試後續點擊只會顯示已處理，不會再次寄信。</div>`
     : '';
 
+  let reminderBanner = '';
+  if (opts.reminderType === 'twoWeeks') {
+    reminderBanner = `
+        <div style="background:#fff3cd; border-left:4px solid #f57c00; color:#8a6d00; padding:12px 16px; border-radius:4px; margin-bottom:18px; font-size:14px; line-height:1.6;">
+          <strong>⚠️【即將逾期提醒】</strong><br>
+          此資安預警案件自收到日起已<strong>超過兩星期</strong>尚未回覆處理狀況。<br>
+          <span style="color:#b26a00; font-weight:bold;">※ 若再 2 週未回覆處理，資服處將會寄送逾期通知。</span><br>
+          請儘速於本信確認處置狀態，點擊下方「未使用」或「已處理」按鈕回覆。
+        </div>`;
+  } else if (opts.reminderType === 'oneMonth') {
+    reminderBanner = `
+        <div style="background:#fce8e6; border-left:4px solid #d93025; color:#a50e0e; padding:12px 16px; border-radius:4px; margin-bottom:18px; font-size:14px; line-height:1.6;">
+          <strong>⏰【逾期一個月提醒】</strong><br>
+          此資安預警案件自收到日起已<strong>超過一個月</strong>尚未回覆處理狀況，請儘速確認並點擊下方按鈕處置。
+        </div>`;
+  }
+
   return `
   <!DOCTYPE html>
   <html>
@@ -398,6 +415,7 @@ function buildInteractiveNotifyHtml(opts) {
     <body>
       <div style="font-family:-apple-system,'Microsoft JhengHei',sans-serif; max-width:640px; margin:0 auto; color:#333;">
         ${testBanner}
+        ${reminderBanner}
         <h2 style="color:#1a73e8; font-size:20px;">資安預警 - 請確認此資產處理狀態</h2>
         <p style="line-height:1.7;">親愛的資訊組同仁您好，系統偵測到以下漏洞預警，請於本信中直接確認此資產的處理狀態。點擊按鈕後，系統會以您的名義回覆原始寄件者。</p>
         <table style="width:100%; border-collapse:collapse; margin:16px 0; font-size:14px;">
@@ -426,10 +444,11 @@ function buildInteractiveNotifyHtml(opts) {
  * @param {string} matchedAsset - 無命中傳空字串
  * @param {GmailMessage} originalMessage
  * @param {Object} settings
+ * @param {string|null} [reminderType=null]
  */
-function sendInteractiveNotify(warningName, matchedAsset, originalMessage, settings) {
+function sendInteractiveNotify(warningName, matchedAsset, originalMessage, settings, reminderType = null) {
   try {
-    deliverInteractiveNotify(warningName, matchedAsset, originalMessage, settings);
+    deliverInteractiveNotify(warningName, matchedAsset, originalMessage, settings, reminderType);
     return true;
   } catch (e) {
     console.error('寄送互動確認信失敗: ' + e.message);
@@ -440,24 +459,32 @@ function sendInteractiveNotify(warningName, matchedAsset, originalMessage, setti
 /**
  * 組出互動確認信主旨：壓成單行並截斷，避免超過 Gmail 主旨長度上限（引數過大：subject）
  * @param {string} warningName - 可能含換行與附帶說明的長字串
+ * @param {string} [prefix='【請確認】'] - 主旨前綴
  * @returns {string}
  */
-function buildInteractiveSubject(warningName) {
+function buildInteractiveSubject(warningName, prefix) {
   const MAX_NAME_LEN = 120;  // 主旨保留給警訊名稱的字數，加前綴後仍遠低於 Gmail 上限
+  const tag = prefix || '【請確認】';
   const oneLine = String(warningName || '').replace(/\s+/g, ' ').trim() || '資安預警';
   const clipped = oneLine.length > MAX_NAME_LEN ? oneLine.slice(0, MAX_NAME_LEN) + '…' : oneLine;
-  return `【請確認】${clipped}`;
+  return `${tag}${clipped}`;
 }
 
 /**
  * 互動確認信寄送核心（會拋出例外）。
  * sendInteractiveNotify 包一層 try/catch 回傳 boolean 供 trigger 流程使用；
  * 需要把真實錯誤回報給前端的路徑（如補寄）則直接呼叫本函式。
+ * @param {string} warningName
+ * @param {string} matchedAsset - 無命中傳空字串
+ * @param {GmailMessage} originalMessage
+ * @param {Object} settings
+ * @param {string|null} [reminderType=null]
  */
-function deliverInteractiveNotify(warningName, matchedAsset, originalMessage, settings) {
+function deliverInteractiveNotify(warningName, matchedAsset, originalMessage, settings, reminderType = null) {
   const recipientInfo = getPrimaryRecipientInfo(settings);
   // warningName 可能含換行且很長（附帶說明/平台/等級），主旨有長度上限，需壓成單行並截斷
-  const subject = buildInteractiveSubject(warningName);
+  const subjectPrefix = reminderType === 'twoWeeks' ? '【案件即將逾期】' : '【請確認】';
+  const subject = buildInteractiveSubject(warningName, subjectPrefix);
   const plainBody = `資安預警 - 請確認此資產處理狀態\n警訊名稱：${warningName}\n（此信件需以支援 HTML 的郵件用戶端開啟以顯示確認按鈕）`;
   const sendMode = normalizeInteractiveSendMode(settings.interactiveSendMode);
 
@@ -468,7 +495,8 @@ function deliverInteractiveNotify(warningName, matchedAsset, originalMessage, se
         matchedAsset: matchedAsset,
         originalMessage: originalMessage,
         op: recipient,
-        isTest: false
+        isTest: false,
+        reminderType: reminderType
       });
       GmailApp.sendEmail(recipient, subject, plainBody, buildInteractiveEmailOptions(htmlBody, settings));
     });
@@ -478,7 +506,8 @@ function deliverInteractiveNotify(warningName, matchedAsset, originalMessage, se
       matchedAsset: matchedAsset,
       originalMessage: originalMessage,
       op: recipientInfo.primary,
-      isTest: false
+      isTest: false,
+      reminderType: reminderType
     });
     GmailApp.sendEmail(recipientInfo.display, subject, plainBody, buildInteractiveEmailOptions(htmlBody, settings));
   }
@@ -486,7 +515,8 @@ function deliverInteractiveNotify(warningName, matchedAsset, originalMessage, se
   if (settings.chatNotify) {
     const ccInfo = settings.assetHitCc ? `\nCC：${settings.assetHitCc}` : '';
     const modeLabel = sendMode === 'perRecipient' ? '逐一寄送' : '單封群發';
-    sendToChat(`📧 **[互動確認信] 已寄出**\n模式：${modeLabel}\n收件者：${recipientInfo.display}\n警訊：${warningName}${ccInfo}`);
+    const reminderTag = reminderType === 'twoWeeks' ? ' [兩週即將逾期補寄]' : (reminderType === 'oneMonth' ? ' [逾期一月補寄]' : '');
+    sendToChat(`📧 **[互動確認信${reminderTag}] 已寄出**\n模式：${modeLabel}\n收件者：${recipientInfo.display}\n警訊：${warningName}${ccInfo}`);
   }
 }
 
