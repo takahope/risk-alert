@@ -597,6 +597,7 @@ function getSystemSettings() {
     confirmForwardNotify: draftFlags[3] === "是", // Q2: 一律轉寄資訊組確認（互動信）
     interactiveSendMode: interactiveSendMode,     // R2: 互動信寄送模式
     autoResendInteractive: sheet.getRange("S2").getDisplayValue() === "是", // S2: 逾期一個月自動補寄
+    autoResendTwoWeeksInteractive: sheet.getRange("T2").getDisplayValue() === "是", // T2: 逾期兩週自動補寄
     assetHitCc: assetHitCcList.join(', '),                              // J 欄: 命中資產通知 CC
     notInUseCc: notInUseCcList.join(', '),                              // K 欄: 未使用寄信通知 CC
     processedCc: processedCcList.join(', '),                            // L 欄: 已處理寄信通知 CC
@@ -637,6 +638,7 @@ function updateSystemSetting(key, isEnabled) {
   if (key === 'processedAutoDraft') sheet.getRange("P2").setValue(val);  // P2: 已處理自動草稿
   if (key === 'confirmForwardNotify') sheet.getRange("Q2").setValue(val); // Q2: 一律轉寄資訊組確認
   if (key === 'autoResendInteractive') sheet.getRange("S2").setValue(val); // S2: 逾期一個月自動補寄
+  if (key === 'autoResendTwoWeeksInteractive') sheet.getRange("T2").setValue(val); // T2: 逾期兩週自動補寄
 
   SpreadsheetApp.flush();
   return { success: true };
@@ -1517,8 +1519,8 @@ function ensureSettingsSheetExists() {
   let settingSheet = ss.getSheetByName(CONFIG.SETTINGS_SHEET_NAME);
   if (!settingSheet) {
     settingSheet = ss.insertSheet(CONFIG.SETTINGS_SHEET_NAME);
-    settingSheet.appendRow(['掃描已讀信件 (A2)', '開啟自動草稿 (B2)', '開啟Chat通知 (C2)', '授權使用者 (D欄)', '使用者姓名 (E欄)', '保留欄位 (F欄)', '未使用寄信通知 (G2)', '已處理寄信通知 (H2)', '命中資產通知 (I2)', '命中資產CC (J2)', '未使用CC (K2)', '已處理CC (L2)', '命中資產主要收件人 (M2)', '命中資產自動草稿 (N2)', '未使用自動草稿 (O2)', '已處理自動草稿 (P2)', '一律轉寄資訊組確認 (Q2)', '互動信寄送模式 (R2)', '逾期一個月自動補寄 (S2)']);
-    settingSheet.appendRow(['否', '是', '是', '', '', '', '否', '否', '是', '', '', '', CONFIG.PERSON_A_EMAIL, '否', '否', '否', '否', 'groupTo', '否']);
+    settingSheet.appendRow(['掃描已讀信件 (A2)', '開啟自動草稿 (B2)', '開啟Chat通知 (C2)', '授權使用者 (D欄)', '使用者姓名 (E欄)', '保留欄位 (F欄)', '未使用寄信通知 (G2)', '已處理寄信通知 (H2)', '命中資產通知 (I2)', '命中資產CC (J2)', '未使用CC (K2)', '已處理CC (L2)', '命中資產主要收件人 (M2)', '命中資產自動草稿 (N2)', '未使用自動草稿 (O2)', '已處理自動草稿 (P2)', '一律轉寄資訊組確認 (Q2)', '互動信寄送模式 (R2)', '逾期一個月自動補寄 (S2)', '逾期兩週自動補寄 (T2)']);
+    settingSheet.appendRow(['否', '是', '是', '', '', '', '否', '否', '是', '', '', '', CONFIG.PERSON_A_EMAIL, '否', '否', '否', '否', 'groupTo', '否', '否']);
     SpreadsheetApp.flush();
     return;
   }
@@ -1536,6 +1538,12 @@ function ensureSettingsSheetExists() {
   }
   if (!settingSheet.getRange("S2").getDisplayValue()) {
     settingSheet.getRange("S2").setValue('否');
+  }
+  if (settingSheet.getLastColumn() < 20 || !settingSheet.getRange("T1").getDisplayValue()) {
+    settingSheet.getRange("T1").setValue('逾期兩週自動補寄 (T2)');
+  }
+  if (!settingSheet.getRange("T2").getDisplayValue()) {
+    settingSheet.getRange("T2").setValue('否');
   }
   SpreadsheetApp.flush();
 }
