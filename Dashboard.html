@@ -3763,6 +3763,7 @@
             btn.disabled = false;
             btn.textContent = original;
             showSettingsToast('✅ ' + (result || '檢查完成'));
+            if (typeof loadLogs === 'function') loadLogs();
           })
           .withFailureHandler(function(error) {
             btn.disabled = false;
