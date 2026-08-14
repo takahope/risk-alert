@@ -2119,6 +2119,18 @@
               <div class="settings-cc-hint">多人主要收件人時，第一個有效點擊後，其他人再點擊不會重複寄信。</div>
             </div>
 
+            <!-- 逾期兩週自動補寄互動信 -->
+            <div class="settings-row">
+              <div class="settings-info">
+                <div class="settings-label">逾期兩週自動補寄互動信</div>
+                <div class="settings-description">開啟後，若案件超過 14 天尚未確認處理，系統將自動補寄即將逾期互動確認信</div>
+              </div>
+              <label class="settings-switch">
+                <input type="checkbox" id="setting-autoResendTwoWeeksInteractive" onchange="updateSettingValue('autoResendTwoWeeksInteractive')">
+                <span class="slider"></span>
+              </label>
+            </div>
+
             <!-- 逾期一個月自動補寄互動信 -->
             <div class="settings-row">
               <div class="settings-info">
@@ -2136,6 +2148,13 @@
               <div class="settings-cc-label">🧪 互動信測試</div>
               <button type="button" class="settings-test-btn" onclick="sendInteractiveTest(this)">📧 寄送互動測試信到主要收件人</button>
               <div class="settings-cc-hint">寄一封互動測試信到上方主要收件人；點擊信中按鈕後，系統會把「將回覆給原始寄件者的內容」模擬寄到 PERSON_A_EMAIL 供確認。</div>
+            </div>
+
+            <!-- 手動執行逾期兩週自動補寄檢查 -->
+            <div class="settings-cc-row">
+              <div class="settings-cc-label">⏰ 逾期兩週補寄檢查</div>
+              <button type="button" class="settings-test-btn" onclick="triggerTwoWeeksAutoResendCheck(this)">⏰ 立即檢查並補寄逾期兩週信件</button>
+              <div class="settings-cc-hint">手動觸發一次逾期兩週（14天）未處理互動信的自動補寄檢查（需先將上方開關開啟）。</div>
             </div>
 
             <!-- 手動執行逾期一個月自動補寄檢查 -->
@@ -3608,6 +3627,7 @@
           // 一律轉寄資訊組確認（互動信）
           document.getElementById('setting-confirmForwardNotify').checked = settings.confirmForwardNotify;
           document.getElementById('setting-interactiveSendMode').value = settings.interactiveSendMode || 'groupTo';
+          document.getElementById('setting-autoResendTwoWeeksInteractive').checked = Boolean(settings.autoResendTwoWeeksInteractive);
           document.getElementById('setting-autoResendInteractive').checked = settings.autoResendInteractive;
           
           // 載入主要收件人設定
@@ -3711,6 +3731,26 @@
             showSettingsToast('❌ 寄送失敗: ' + error.message);
           })
           .sendTestInteractiveEmail();
+      }
+
+      // 手動觸發逾期兩週互動信自動補寄檢查
+      function triggerTwoWeeksAutoResendCheck(btn) {
+        const original = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = '⏳ 檢查中...';
+        google.script.run
+          .withSuccessHandler(function(result) {
+            btn.disabled = false;
+            btn.textContent = original;
+            showSettingsToast('✅ ' + (result || '檢查完成'));
+            if (typeof loadLogs === 'function') loadLogs();
+          })
+          .withFailureHandler(function(error) {
+            btn.disabled = false;
+            btn.textContent = original;
+            showSettingsToast('❌ 檢查失敗: ' + (error.message || error));
+          })
+          .checkAndAutoResendTwoWeeksInteractiveEmails();
       }
 
       // 手動觸發逾期一個月互動信自動補寄檢查
