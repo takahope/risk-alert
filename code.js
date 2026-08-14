@@ -885,95 +885,157 @@ function resendInteractiveNotify(sheetRow) {
 }
 
 /**
- * 檢查 SystemLogs 記錄，將逾期超過一個月且尚未處理、亦未自動補寄過的項目進行互動信自動補寄。
+ * 檢查 SystemLogs 記錄，執行逾期互動信階梯式自動補寄（逾期兩週/逾期一個月）。
  * @param {Object} settings - 系統設定
- * @returns {number} 實際完成自動補寄的信件數量
+ * @returns {Object} { twoWeeksCount: number, oneMonthCount: number, total: number }
  */
 function autoResendOverdueInteractiveEmails(settings) {
-  if (!settings || !settings.autoResendInteractive) return 0;
-  
+  const result = { twoWeeksCount: 0, oneMonthCount: 0, total: 0 };
+  if (!settings) return result;
+
+  const enable2W = Boolean(settings.autoResendTwoWeeksInteractive);
+  const enable1M = Boolean(settings.autoResendInteractive);
+  if (!enable2W && !enable1M) return result;
+
   try {
     const sheet = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID).getSheetByName(CONFIG.LOG_SHEET_NAME);
-    if (!sheet) return 0;
-    
+    if (!sheet) return result;
+
     const lastRow = sheet.getLastRow();
-    if (lastRow <= 1) return 0;
-    
+    if (lastRow <= 1) return result;
+
     // 讀取第 2 列至末列，第 1 至 10 欄資料
     const data = sheet.getRange(2, 1, lastRow - 1, 10).getDisplayValues();
+    const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
     const ONE_MONTH_MS = 30 * 24 * 60 * 60 * 1000;
     const now = Date.now();
-    let resendCount = 0;
-    
+
     for (let i = 0; i < data.length; i++) {
       const row = data[i];
       const warningName = row[2];
       const matchedAsset = row[3];
-      const action = row[4] || '';
+      let action = row[4] || '';
       const emailDateStr = row[5];
       const msgId = row[6];
       const operator = row[9];
-      
+
       // 1. 已由人工處理（有 Operator）則跳過
       if (operator && operator.trim() !== '') continue;
-      
+
       // 2. 缺少信件時間或 Message ID 則跳過
       if (!msgId || !emailDateStr) continue;
-      
-      // 3. 已有自動補寄或停止紀錄則跳過，避免重複寄信或重複查詢
-      if (action.includes('逾期一個月自動補寄') || action.includes('逾期一月補寄停止')) continue;
-      
-      // 4. 判斷時間差是否大於 30 天
+
+      // 3. 解析信件時間與計算經過時間
       const parsedDate = new Date(String(emailDateStr).trim().replace(' ', 'T'));
       if (isNaN(parsedDate.getTime())) continue;
-      
-      if ((now - parsedDate.getTime()) > ONE_MONTH_MS) {
-        const originalMessage = findMessageById(msgId);
-        if (!originalMessage) {
-          // 註記原信已不存在，避免日後定時掃描無限次重複向 Gmail API 索取遺失的郵件
-          const actualRow = i + 2;
-          const newAction = action ? `${action} | 逾期一月補寄停止(原信已移除)` : '逾期一月補寄停止(原信已移除)';
-          sheet.getRange(actualRow, 5).setValue(newAction);
-          SpreadsheetApp.flush();
-          continue;
+      const elapsed = now - parsedDate.getTime();
+
+      const actualRow = i + 2;
+      let originalMessage = null;
+      let fetchedMessage = false;
+
+      // 輔助函式：取得原始信件（快取避免重複 API 請求）
+      function getOriginalMessage() {
+        if (!fetchedMessage) {
+          originalMessage = findMessageById(msgId);
+          fetchedMessage = true;
         }
-        
-        try {
-          deliverInteractiveNotify(warningName, matchedAsset, originalMessage, settings);
-          const actualRow = i + 2;
-          const newAction = action ? `${action} | 逾期一個月自動補寄` : '逾期一個月自動補寄';
-          sheet.getRange(actualRow, 5).setValue(newAction);
-          SpreadsheetApp.flush(); // 確保寄信後標記即時落地，避免超時/異常造成無限重複寄信
-          resendCount++;
-        } catch (err) {
-          console.error(`自動補寄第 ${i + 2} 列記錄失敗: ` + err.message);
+        return originalMessage;
+      }
+
+      // 階段一（超過 14 天）
+      if (enable2W && elapsed > TWO_WEEKS_MS) {
+        if (!action.includes('逾期兩週自動補寄') && !action.includes('逾期兩週補寄停止')) {
+          const msg = getOriginalMessage();
+          if (!msg) {
+            action = action ? `${action} | 逾期兩週補寄停止(原信已移除)` : '逾期兩週補寄停止(原信已移除)';
+            sheet.getRange(actualRow, 5).setValue(action);
+            SpreadsheetApp.flush();
+          } else {
+            try {
+              deliverInteractiveNotify(warningName, matchedAsset, msg, settings, 'twoWeeks');
+              action = action ? `${action} | 逾期兩週自動補寄` : '逾期兩週自動補寄';
+              sheet.getRange(actualRow, 5).setValue(action);
+              SpreadsheetApp.flush();
+              result.twoWeeksCount++;
+              result.total++;
+            } catch (err) {
+              console.error(`逾期兩週自動補寄第 ${actualRow} 列記錄失敗: ` + err.message);
+            }
+          }
+        }
+      }
+
+      // 階段二（超過 30 天）
+      if (enable1M && elapsed > ONE_MONTH_MS) {
+        if (!action.includes('逾期一個月自動補寄') && !action.includes('逾期一月補寄停止')) {
+          const msg = getOriginalMessage();
+          if (!msg) {
+            action = action ? `${action} | 逾期一月補寄停止(原信已移除)` : '逾期一月補寄停止(原信已移除)';
+            sheet.getRange(actualRow, 5).setValue(action);
+            SpreadsheetApp.flush();
+          } else {
+            try {
+              deliverInteractiveNotify(warningName, matchedAsset, msg, settings, 'oneMonth');
+              action = action ? `${action} | 逾期一個月自動補寄` : '逾期一個月自動補寄';
+              sheet.getRange(actualRow, 5).setValue(action);
+              SpreadsheetApp.flush();
+              result.oneMonthCount++;
+              result.total++;
+            } catch (err) {
+              console.error(`逾期一個月自動補寄第 ${actualRow} 列記錄失敗: ` + err.message);
+            }
+          }
         }
       }
     }
-    
-    if (resendCount > 0 && settings.chatNotify) {
-      sendToChat(`⏰ **[逾期一個月自動補寄]**\n本次已自動補寄 ${resendCount} 封超過一個月未處理的互動確認信。`);
+
+    if (result.total > 0 && settings.chatNotify) {
+      let chatMsg = `⏰ **[逾期自動補寄通知]**\n本次已完成自動補寄：`;
+      if (result.twoWeeksCount > 0) chatMsg += `\n- 逾期兩週即將逾期確認信：${result.twoWeeksCount} 封`;
+      if (result.oneMonthCount > 0) chatMsg += `\n- 逾期一個月確認信：${result.oneMonthCount} 封`;
+      sendToChat(chatMsg);
     }
-    
-    return resendCount;
+
+    return result;
   } catch (e) {
-    console.error("執行逾期一個月互動信自動補寄流程失敗: " + e.message);
-    return 0;
+    console.error("執行逾期互動信自動補寄流程失敗: " + e.message);
+    return result;
   }
 }
 
 /**
- * 獨立手動或由排程觸發器調用的頂層檢查函數
+ * 獨立手動或由排程觸發器調用的頂層檢查函數（僅逾期兩週）
+ * @returns {string} 檢查執行結果摘要
+ */
+function checkAndAutoResendTwoWeeksInteractiveEmails() {
+  const settings = getSystemSettings();
+  if (!settings.autoResendTwoWeeksInteractive) {
+    console.log("「逾期兩週自動補寄」功能開關未啟用。");
+    return "已跳過 (逾期兩週自動補寄設定未啟用)";
+  }
+  const res = autoResendOverdueInteractiveEmails({
+    ...settings,
+    autoResendInteractive: false // 僅檢查兩週
+  });
+  return `逾期兩週補寄檢查完成，共發送 ${res.twoWeeksCount} 封互動確認信。`;
+}
+
+/**
+ * 獨立手動或由排程觸發器調用的頂層檢查函數（僅逾期一個月）
  * @returns {string} 檢查執行結果摘要
  */
 function checkAndAutoResendInteractiveEmails() {
   const settings = getSystemSettings();
   if (!settings.autoResendInteractive) {
     console.log("「逾期一個月自動補寄」功能開關未啟用。");
-    return "已跳過 (設定未啟用)";
+    return "已跳過 (逾期一個月自動補寄設定未啟用)";
   }
-  const count = autoResendOverdueInteractiveEmails(settings);
-  return `自動補寄檢查完成，共發送 ${count} 封互動確認信。`;
+  const res = autoResendOverdueInteractiveEmails({
+    ...settings,
+    autoResendTwoWeeksInteractive: false // 僅檢查一個月
+  });
+  return `逾期一個月補寄檢查完成，共發送 ${res.oneMonthCount} 封互動確認信。`;
 }
 
 /**
@@ -1300,13 +1362,19 @@ function processIncomingEmails() {
     });
   });
   
-  // 執行逾期一個月互動信自動補寄檢查
-  let resendCount = 0;
-  if (settings.autoResendInteractive) {
-    resendCount = autoResendOverdueInteractiveEmails(settings);
+  // 執行逾期互動信自動補寄檢查（兩週與一個月）
+  let resendSummary = '';
+  if (settings.autoResendTwoWeeksInteractive || settings.autoResendInteractive) {
+    const res = autoResendOverdueInteractiveEmails(settings);
+    const parts = [];
+    if (res.twoWeeksCount > 0) parts.push(`${res.twoWeeksCount} 封逾期兩週`);
+    if (res.oneMonthCount > 0) parts.push(`${res.oneMonthCount} 封逾期一月`);
+    if (parts.length > 0) {
+      resendSummary = `，並自動補寄了 ${parts.join('、')} 互動信`;
+    }
   }
-  
-  return `掃描完成，處理了 ${processCount} 封新信件` + (resendCount > 0 ? `，並自動補寄了 ${resendCount} 封逾期一月互動信` : '');
+
+  return `掃描完成，處理了 ${processCount} 封新信件` + resendSummary;
 }
 
 function processSingleMessage(message, assetList, settings) {
