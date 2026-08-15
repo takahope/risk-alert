@@ -997,9 +997,11 @@ function autoResendOverdueInteractiveEmails(settings) {
       sendToChat(chatMsg);
     }
 
+    result.success = true;
     return result;
   } catch (e) {
     console.error("執行逾期互動信自動補寄流程失敗: " + e.message);
+    result.success = false;
     return result;
   }
 }
@@ -1371,7 +1373,7 @@ function processIncomingEmails() {
     const now = Date.now();
     
     // 取用 CONFIG 頻率，若無設定則預設為 24 小時
-    const intervalHours = (typeof CONFIG.OVERDUE_CHECK_INTERVAL_HOURS === 'number') ? CONFIG.OVERDUE_CHECK_INTERVAL_HOURS : 24;
+    const intervalHours = Math.max(0, (typeof CONFIG.OVERDUE_CHECK_INTERVAL_HOURS === 'number') ? CONFIG.OVERDUE_CHECK_INTERVAL_HOURS : 24);
     const intervalMs = intervalHours * 60 * 60 * 1000;
     
     if (now - lastCheckTime >= intervalMs) {
@@ -1383,8 +1385,10 @@ function processIncomingEmails() {
         resendSummary = `，並自動補寄了 ${parts.join('、')} 互動信`;
       }
       
-      // 更新最後檢查時間
-      props.setProperty('lastOverdueCheckTime', now.toString());
+      // 若執行發生例外，不更新最後檢查時間，保留下次排程重試機會
+      if (res.success !== false) {
+        props.setProperty('lastOverdueCheckTime', now.toString());
+      }
     } else {
       console.log(`距離上次逾期掃描未滿 ${intervalHours} 小時，本次跳過全表掃描。`);
     }
