@@ -1362,15 +1362,31 @@ function processIncomingEmails() {
     });
   });
   
-  // 執行逾期互動信自動補寄檢查（兩週與一個月）
+  // 執行逾期互動信自動補寄檢查（依據設定的頻率，例如 24 小時一次）
   let resendSummary = '';
   if (settings.autoResendTwoWeeksInteractive || settings.autoResendInteractive) {
-    const res = autoResendOverdueInteractiveEmails(settings);
-    const parts = [];
-    if (res.twoWeeksCount > 0) parts.push(`${res.twoWeeksCount} 封逾期兩週`);
-    if (res.oneMonthCount > 0) parts.push(`${res.oneMonthCount} 封逾期一月`);
-    if (parts.length > 0) {
-      resendSummary = `，並自動補寄了 ${parts.join('、')} 互動信`;
+    const props = PropertiesService.getScriptProperties();
+    const lastCheckStr = props.getProperty('lastOverdueCheckTime');
+    const lastCheckTime = lastCheckStr ? parseInt(lastCheckStr, 10) : 0;
+    const now = Date.now();
+    
+    // 取用 CONFIG 頻率，若無設定則預設為 24 小時
+    const intervalHours = (typeof CONFIG.OVERDUE_CHECK_INTERVAL_HOURS === 'number') ? CONFIG.OVERDUE_CHECK_INTERVAL_HOURS : 24;
+    const intervalMs = intervalHours * 60 * 60 * 1000;
+    
+    if (now - lastCheckTime >= intervalMs) {
+      const res = autoResendOverdueInteractiveEmails(settings);
+      const parts = [];
+      if (res.twoWeeksCount > 0) parts.push(`${res.twoWeeksCount} 封逾期兩週`);
+      if (res.oneMonthCount > 0) parts.push(`${res.oneMonthCount} 封逾期一月`);
+      if (parts.length > 0) {
+        resendSummary = `，並自動補寄了 ${parts.join('、')} 互動信`;
+      }
+      
+      // 更新最後檢查時間
+      props.setProperty('lastOverdueCheckTime', now.toString());
+    } else {
+      console.log(`距離上次逾期掃描未滿 ${intervalHours} 小時，本次跳過全表掃描。`);
     }
   }
 
