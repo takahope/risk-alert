@@ -1364,37 +1364,34 @@ function processIncomingEmails() {
     });
   });
   
-  // 執行逾期互動信自動補寄檢查（依據設定的頻率，例如 24 小時一次）
-  let resendSummary = '';
-  if (settings.autoResendTwoWeeksInteractive || settings.autoResendInteractive) {
-    const props = PropertiesService.getScriptProperties();
-    const lastCheckStr = props.getProperty('lastOverdueCheckTime');
-    const lastCheckTime = lastCheckStr ? parseInt(lastCheckStr, 10) : 0;
-    const now = Date.now();
-    
-    // 取用 CONFIG 頻率，若無設定則預設為 24 小時
-    const intervalHours = Math.max(0, (typeof CONFIG.OVERDUE_CHECK_INTERVAL_HOURS === 'number') ? CONFIG.OVERDUE_CHECK_INTERVAL_HOURS : 24);
-    const intervalMs = intervalHours * 60 * 60 * 1000;
-    
-    if (now - lastCheckTime >= intervalMs) {
-      const res = autoResendOverdueInteractiveEmails(settings);
-      const parts = [];
-      if (res.twoWeeksCount > 0) parts.push(`${res.twoWeeksCount} 封逾期兩週`);
-      if (res.oneMonthCount > 0) parts.push(`${res.oneMonthCount} 封逾期一月`);
-      if (parts.length > 0) {
-        resendSummary = `，並自動補寄了 ${parts.join('、')} 互動信`;
-      }
-      
-      // 若執行發生例外，不更新最後檢查時間，保留下次排程重試機會
-      if (res.success !== false) {
-        props.setProperty('lastOverdueCheckTime', now.toString());
-      }
-    } else {
-      console.log(`距離上次逾期掃描未滿 ${intervalHours} 小時，本次跳過全表掃描。`);
-    }
-  }
+  return `掃描完成，處理了 ${processCount} 封新信件`;
+}
 
-  return `掃描完成，處理了 ${processCount} 封新信件` + resendSummary;
+/**
+ * 專門給「時間驅動觸發器 (Time-driven trigger)」每日呼叫的逾期檢查排程函式。
+ * 請在 Apps Script 後台設定為「日計時器 (例如每天半夜)」。
+ */
+function scheduledDailyOverdueCheck() {
+  const settings = getSystemSettings();
+  let resendSummary = '逾期信件掃描完成。';
+  
+  if (settings.autoResendTwoWeeksInteractive || settings.autoResendInteractive) {
+    const res = autoResendOverdueInteractiveEmails(settings);
+    const parts = [];
+    if (res.twoWeeksCount > 0) parts.push(`${res.twoWeeksCount} 封逾期兩週`);
+    if (res.oneMonthCount > 0) parts.push(`${res.oneMonthCount} 封逾期一月`);
+    
+    if (parts.length > 0) {
+      resendSummary += `本次共自動補寄了 ${parts.join('、')} 互動信。`;
+    } else {
+      resendSummary += `本次無需要自動補寄的信件。`;
+    }
+  } else {
+    resendSummary = '系統設定未啟用逾期自動補寄功能，已跳過檢查。';
+  }
+  
+  console.log(resendSummary);
+  return resendSummary;
 }
 
 function processSingleMessage(message, assetList, settings) {

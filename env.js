@@ -19,7 +19,6 @@ const CONFIG = {
   SHEET_NAME: 'Sheet1', // 資產清單
   LOG_SHEET_NAME: 'SystemLogs', // [新增] 用於儲存比對紀錄的工作表名稱
   SETTINGS_SHEET_NAME: 'Settings', // [新增] 設定表
-  OVERDUE_CHECK_INTERVAL_HOURS: 24, // 逾期信件檢查的頻率 (單位：小時)，設定 24 代表每天檢查一次
   DATA_COLUMN_INDEX: 0, 
   
   GOOGLE_CHAT_WEBHOOK_URL: 'https://chat.googleapis.coWEfRqtgS9oggV4qis8',
