@@ -82,8 +82,8 @@ function findLogRowByMessageId(msgId) {
   if (!sheet) return null;
   const lastRow = sheet.getLastRow();
   if (lastRow <= 1) return null;
-  // 一次讀取 A:L，G 欄（index 6）為 Message ID
-  const values = sheet.getRange(2, 1, lastRow - 1, 12).getDisplayValues();
+  // 一次讀取 A:M，G 欄（index 6）為 Message ID
+  const values = sheet.getRange(2, 1, lastRow - 1, 13).getDisplayValues();
   for (let i = 0; i < values.length; i++) {
     if (String(values[i][6]) === String(msgId)) {
       return { row: i + 2, data: values[i] };
@@ -1224,10 +1224,24 @@ function getDashboardData() {
     // [修改] 讀取所有資料供前端篩選與統計
     const numRows = lastRow - 1;
     
-    // 讀取前 10 欄用於儀表板顯示 (Timestamp, Status, WarningName, MatchedAsset, Action, Email Date, Message ID, Has Reply, Not In Use, Operator)
-    // 並附帶實際列號，避免前端排序後回傳錯誤索引
-    const values = sheet.getRange(2, 1, numRows, 10).getDisplayValues()
-      .map((row, index) => [...row, index + 2]);
+    // 讀取 A:M 欄 (共 13 欄)
+    // 欄位: [0:Timestamp, 1:Status, 2:WarningName, 3:MatchedAsset, 4:Action, 5:Email Date, 6:Message ID, 7:Has Reply, 8:Not In Use, 9:Operator, 10:Email Content, 11:False Positive, 12:Case Number]
+    // 映射為前端陣列: [0:Time, 1:Status, 2:WarningName, 3:Asset, 4:Action, 5:EmailDate, 6:MsgId, 7:HasReply, 8:NotInUse, 9:Operator, 10:CaseNumber, 11:sheetRow]
+    const rawValues = sheet.getRange(2, 1, numRows, 13).getDisplayValues();
+    const values = rawValues.map((row, index) => [
+      row[0],        // 0: Timestamp
+      row[1],        // 1: Status
+      row[2],        // 2: Warning Name
+      row[3],        // 3: Matched Asset
+      row[4],        // 4: Action
+      row[5],        // 5: Email Date
+      row[6],        // 6: Message ID
+      row[7],        // 7: Has Reply
+      row[8],        // 8: Not In Use
+      row[9],        // 9: Operator
+      row[12] || '', // 10: Case Number (M 欄)
+      index + 2      // 11: sheetRow (實際列號)
+    ]);
     
     // 依照 Email Date (index 5) 降序排列 (由近到遠)
     values.sort((a, b) => {
@@ -1401,6 +1415,11 @@ function processSingleMessage(message, assetList, settings) {
   const matchFields = warningInfo.matchFields;
   const msgId = message.getId();
   
+  // [新增] 提取信件主旨中的案件編號（支援全形/半形井字號接5位數字，如 ＃11111 或 #11111）
+  const subject = message.getSubject() || '';
+  const caseMatch = subject.match(/[#＃](\d{5})/);
+  const caseNumber = caseMatch ? `#${caseMatch[1]}` : '';
+
   // [新增] 提取信件收到時間並格式化
   const emailDate = Utilities.formatDate(message.getDate(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm:ss");
   
@@ -1439,7 +1458,7 @@ function processSingleMessage(message, assetList, settings) {
     // 一律轉寄資訊組確認（互動信）開啟時取代原邏輯
     if (settings.confirmForwardNotify) {
       sendInteractiveNotify(fixedWarningName, fixedAsset, message, settings);
-      logExecutionResult('ALERT', fixedWarningName, fixedAsset, '已寄出互動確認信', msgId, emailDate, hasReply, '', '');
+      logExecutionResult('ALERT', fixedWarningName, fixedAsset, '已寄出互動確認信', msgId, emailDate, hasReply, '', '', '', caseNumber);
       return;
     }
 
@@ -1451,14 +1470,14 @@ function processSingleMessage(message, assetList, settings) {
     } else if (settings.chatNotify) {
       sendToChat(`🚨 **[DN 與 IP 黑名單更新]**\n已偵測到黑名單更新通知`);
     }
-    logExecutionResult('ALERT', fixedWarningName, fixedAsset, actionLog, msgId, emailDate, hasReply, notInUse, '');
+    logExecutionResult('ALERT', fixedWarningName, fixedAsset, actionLog, msgId, emailDate, hasReply, notInUse, '', '', caseNumber);
     return;
   }
   
   if (!warningName) {
     const errorMsg = `無法提取警訊名稱或漏洞說明`;
     // [修改] 不自動存入郵件內容，改為用戶點擊時才載入
-    logExecutionResult('ERROR', '解析失敗', 'N/A', errorMsg, msgId, emailDate, hasReply, notInUse, '');
+    logExecutionResult('ERROR', '解析失敗', 'N/A', errorMsg, msgId, emailDate, hasReply, notInUse, '', '', caseNumber);
     if (settings.chatNotify) sendToChat(`⚠️ 錯誤報告：${errorMsg}`);
     return; 
   }
@@ -1482,7 +1501,7 @@ function processSingleMessage(message, assetList, settings) {
       warningName,
       matchedAssetStr || '無相關資產',
       '已寄出互動確認信',
-      msgId, emailDate, hasReply, '', ''
+      msgId, emailDate, hasReply, '', '', '', caseNumber
     );
     return;
   }
@@ -1506,7 +1525,7 @@ function processSingleMessage(message, assetList, settings) {
       sendToChat(`🚨 **[資產命中] (通知功能未啟用)**\n偵測資產：${matchedAssetStr}\n警訊資訊：${warningName}`);
     }
     // 記錄結果（有命中資產 = 有使用，不標記「未使用」）
-    logExecutionResult('ALERT', warningName, matchedAssetStr, actionLog, msgId, emailDate, hasReply, '', '');
+    logExecutionResult('ALERT', warningName, matchedAssetStr, actionLog, msgId, emailDate, hasReply, '', '', '', caseNumber);
   } else {
     // ===== 無命中資產 = 未使用此資產：由 notInUseSendEmail 控制 =====
     let actionLog = '僅紀錄';
@@ -1522,7 +1541,7 @@ function processSingleMessage(message, assetList, settings) {
       actionLog = '已建立回覆草稿';
     }
     // 記錄結果（無命中資產 = 未使用）
-    logExecutionResult('SAFE', warningName, '無相關資產', actionLog, msgId, emailDate, hasReply, '未使用', '', '');
+    logExecutionResult('SAFE', warningName, '無相關資產', actionLog, msgId, emailDate, hasReply, '未使用', '', '', caseNumber);
   }
 }
 
@@ -1754,7 +1773,7 @@ function ensureLogSheetExists() {
   let sheet = ss.getSheetByName(CONFIG.LOG_SHEET_NAME);
   
   // 標準標題列
-  const headers = ['Timestamp', 'Status', 'Warning Name', 'Matched Asset', 'Action', 'Email Date', 'Message ID', 'Has Reply', 'Not In Use', 'Operator', 'Email Content', 'False Positive'];
+  const headers = ['Timestamp', 'Status', 'Warning Name', 'Matched Asset', 'Action', 'Email Date', 'Message ID', 'Has Reply', 'Not In Use', 'Operator', 'Email Content', 'False Positive', 'Case Number'];
   
   if (!sheet) {
     // 工作表不存在，建立新的
@@ -1772,19 +1791,19 @@ function ensureLogSheetExists() {
       sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
       sheet.setFrozenRows(1);
     } else {
-      // 補齊新增欄位標題，避免既有工作表缺少 L 欄標頭
+      // 補齊新增欄位標題，避免既有工作表缺少 L/M 欄標頭
       sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
     }
   }
 }
 
-function logExecutionResult(status, warningName, asset, action, msgId, emailDate, hasReply = '', notInUse = '', emailContent = '', falsePositive = '') {
+function logExecutionResult(status, warningName, asset, action, msgId, emailDate, hasReply = '', notInUse = '', emailContent = '', falsePositive = '', caseNumber = '') {
   try {
     const sheet = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID).getSheetByName(CONFIG.LOG_SHEET_NAME);
     if (sheet) {
       const time = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm:ss");
-      // 寫入順序：K 欄為 Email Content，L 欄為 False Positive
-      sheet.appendRow([time, status, warningName, asset, action, emailDate, msgId, hasReply, notInUse, '', emailContent, falsePositive]);
+      // 寫入順序：K 欄為 Email Content，L 欄為 False Positive，M 欄為 Case Number
+      sheet.appendRow([time, status, warningName, asset, action, emailDate, msgId, hasReply, notInUse, '', emailContent, falsePositive, caseNumber]);
     }
   } catch (e) {
     console.error("寫入 Log 失敗: " + e.message);

@@ -2390,7 +2390,7 @@
           <!-- 關鍵字搜尋 -->
           <div class="filter-group">
             <label>關鍵字搜尋</label>
-            <input type="text" id="filter-search" placeholder="搜尋警訊名稱或命中資產" oninput="applyFilters()">
+            <input type="text" id="filter-search" placeholder="搜尋警訊名稱、命中資產或案件編號" oninput="applyFilters()">
           </div>
 
           <!-- 資產篩選 -->
@@ -2439,21 +2439,22 @@
           <table>
             <thead>
               <tr>
-                <th width="5%">
+                <th width="4%">
                   <input type="checkbox" id="select-all-table" onchange="togglePageSelection(this.checked)" title="全選本頁可處理項目">
                 </th>
                 <th width="4%">#</th>
-                <th width="13%">信件時間</th>
-                <th width="8%">補寄通知信</th>
+                <th width="12%">信件時間</th>
+                <th width="7%">補寄通知信</th>
                 <th width="6%">狀態</th>
-                <th width="24%">警訊名稱</th>
-                <th width="19%">命中資產 / 處理結果</th>
-                <th width="10%">使用狀態</th>
-                <th width="11%">操作者</th>
+                <th width="9%">案件編號</th>
+                <th width="23%">警訊名稱</th>
+                <th width="16%">命中資產 / 處理結果</th>
+                <th width="9%">使用狀態</th>
+                <th width="10%">操作者</th>
               </tr>
             </thead>
             <tbody id="data-body">
-              <tr><td colspan="9" style="text-align:center; padding:20px;">資料載入中...</td></tr>
+              <tr><td colspan="10" style="text-align:center; padding:20px;">資料載入中...</td></tr>
             </tbody>
           </table>
         </div>
@@ -2544,7 +2545,7 @@
       }
 
       function getSheetRow(row) {
-        return row ? Number(row[10]) : null;
+        return row ? Number(row[11]) : null;
       }
 
       // 以「操作者(operator / row[9])」是否有值，作為「人工是否已做出決定」的唯一判準。
@@ -2749,7 +2750,7 @@
         const searchKeyword = document.getElementById('filter-search').value.trim().toLowerCase();
 
         filteredData = allData.filter(row => {
-          const [time, status, warningName, asset, action, emailDate, msgId, hasReply, notInUse] = row;
+          const [time, status, warningName, asset, action, emailDate, msgId, hasReply, notInUse, operator, caseNumber] = row;
           
           // 狀態篩選
           if (status === 'ALERT' && !showAlert) return false;
@@ -2768,11 +2769,12 @@
           // 資產篩選
           if (assetFilter && asset !== assetFilter) return false;
 
-          // 關鍵字搜尋（僅比對警訊名稱與命中資產）
+          // 關鍵字搜尋（比對警訊名稱、命中資產與案件編號）
           if (searchKeyword) {
             const warningText = (warningName || '').toLowerCase();
             const assetText = (asset || '').toLowerCase();
-            if (!warningText.includes(searchKeyword) && !assetText.includes(searchKeyword)) {
+            const caseText = (caseNumber || '').toLowerCase();
+            if (!warningText.includes(searchKeyword) && !assetText.includes(searchKeyword) && !caseText.includes(searchKeyword)) {
               return false;
             }
           }
@@ -2897,7 +2899,7 @@
         mobileCards.innerHTML = '';
 
         if (filteredData.length === 0) {
-          tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:20px;">目前尚無符合條件的紀錄</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="10" style="text-align:center; padding:20px;">目前尚無符合條件的紀錄</td></tr>';
           mobileCards.innerHTML = '<div style="text-align:center; padding:30px; color:#666;">目前尚無符合條件的紀錄</div>';
           document.getElementById('showing-count').textContent = '0';
           updateBulkActionState();
@@ -2909,7 +2911,7 @@
         document.getElementById('showing-count').textContent = displayData.length;
 
         displayData.forEach((row, index) => {
-          const [time, status, warningName, asset, action, emailDate, msgId, hasReply, notInUse, operator, sheetRow] = row;
+          const [time, status, warningName, asset, action, emailDate, msgId, hasReply, notInUse, operator, caseNumber, sheetRow] = row;
           
           let tagClass = 'tag-safe';
           let statusText = '安全';
@@ -2969,6 +2971,7 @@
           }
 
           const operatorDisplay = operator ? `<small title="${operator}">${operator.split('@')[0]}</small>` : '<small style="color:#999;">-</small>';
+          const caseDisplay = caseNumber ? `<span class="tag" style="background:#edf2f7; color:#4a5568; font-weight:600; font-family:monospace;">${caseNumber}</span>` : '<small style="color:#999;">-</small>';
 
           const warningDisplay = warningName && warningName.length > 60 
             ? `<div class="expandable-text">
@@ -2991,6 +2994,7 @@
             <td>${emailDate || '-'}${overdueBadge}</td>
             <td>${resendCell}</td>
             <td><span class="tag ${tagClass}">${statusText}</span></td>
+            <td>${caseDisplay}</td>
             <td>${warningDisplay}</td>
             <td><strong>${asset}</strong><br><small style="color:#666">${action}</small></td>
             <td>${usageStatus}</td>
@@ -3034,6 +3038,7 @@
               <div class="mobile-card-header-left">
                 ${mobileSelectControl}
                 <span class="tag ${tagClass}">${statusText}</span>
+                ${caseNumber ? `<span class="tag" style="background:#edf2f7; color:#4a5568; font-weight:600; font-family:monospace; font-size:12px;">${caseNumber}</span>` : ''}
                 ${overdueBadge}
               </div>
               <span class="mobile-card-date">${emailDate ? emailDate.split(' ')[0] : '-'}</span>
@@ -3530,9 +3535,9 @@
         }
 
         // 準備資料
-        const headers = ['#', '信件時間', '狀態', '警訊名稱', '命中資產', '處理結果', '回覆狀態', '使用狀態', '操作者'];
+        const headers = ['#', '信件時間', '狀態', '案件編號', '警訊名稱', '命中資產', '處理結果', '回覆狀態', '使用狀態', '操作者'];
         const rows = filteredData.map((row, index) => {
-          const [time, status, warningName, asset, action, emailDate, msgId, hasReply, notInUse, operator] = row;
+          const [time, status, warningName, asset, action, emailDate, msgId, hasReply, notInUse, operator, caseNumber] = row;
           let statusText = '安全';
           if (status === 'ALERT') statusText = '風險';
           else if (status === 'ERROR') statusText = '錯誤';
@@ -3541,7 +3546,7 @@
           // 使用狀態僅在已由人工決定時輸出標記，否則視為待處理
           const usageText = (isResolved(row) && notInUse) ? notInUse : (isOverdue(row) ? '逾期未處理' : '待處理');
 
-          return [index + 1, emailDate || '-', statusText, warningName, asset, action, hasReply || '-', usageText, operator || '-'];
+          return [index + 1, emailDate || '-', statusText, caseNumber || '-', warningName, asset, action, hasReply || '-', usageText, operator || '-'];
         });
 
         // 建立工作表
@@ -3553,6 +3558,7 @@
           { wch: 5 },   // #
           { wch: 18 },  // 信件時間
           { wch: 8 },   // 狀態
+          { wch: 12 },  // 案件編號
           { wch: 50 },  // 警訊名稱
           { wch: 20 },  // 命中資產
           { wch: 25 },  // 處理結果
