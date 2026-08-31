@@ -446,9 +446,9 @@ function buildInteractiveNotifyHtml(opts) {
  * @param {Object} settings
  * @param {string|null} [reminderType=null]
  */
-function sendInteractiveNotify(warningName, matchedAsset, originalMessage, settings, reminderType = null) {
+function sendInteractiveNotify(warningName, matchedAsset, originalMessage, settings, reminderType = null, caseNumber = null) {
   try {
-    deliverInteractiveNotify(warningName, matchedAsset, originalMessage, settings, reminderType);
+    deliverInteractiveNotify(warningName, matchedAsset, originalMessage, settings, reminderType, caseNumber);
     return true;
   } catch (e) {
     console.error('寄送互動確認信失敗: ' + e.message);
@@ -460,14 +460,16 @@ function sendInteractiveNotify(warningName, matchedAsset, originalMessage, setti
  * 組出互動確認信主旨：壓成單行並截斷，避免超過 Gmail 主旨長度上限（引數過大：subject）
  * @param {string} warningName - 可能含換行與附帶說明的長字串
  * @param {string} [prefix='【請確認】'] - 主旨前綴
+ * @param {string} [caseNumber=''] - 案件編號（例如 '#11111'）
  * @returns {string}
  */
-function buildInteractiveSubject(warningName, prefix) {
+function buildInteractiveSubject(warningName, prefix, caseNumber = '') {
   const MAX_NAME_LEN = 120;  // 主旨保留給警訊名稱的字數，加前綴後仍遠低於 Gmail 上限
   const tag = prefix || '【請確認】';
   const oneLine = String(warningName || '').replace(/\s+/g, ' ').trim() || '資安預警';
+  const caseTag = (caseNumber && !oneLine.startsWith(caseNumber)) ? `${caseNumber} ` : '';
   const clipped = oneLine.length > MAX_NAME_LEN ? oneLine.slice(0, MAX_NAME_LEN) + '…' : oneLine;
-  return `${tag}${clipped}`;
+  return `${tag}${caseTag}${clipped}`;
 }
 
 /**
@@ -479,12 +481,22 @@ function buildInteractiveSubject(warningName, prefix) {
  * @param {GmailMessage} originalMessage
  * @param {Object} settings
  * @param {string|null} [reminderType=null]
+ * @param {string|null} [explicitCaseNumber=null]
  */
-function deliverInteractiveNotify(warningName, matchedAsset, originalMessage, settings, reminderType = null) {
+function deliverInteractiveNotify(warningName, matchedAsset, originalMessage, settings, reminderType = null, explicitCaseNumber = null) {
   const recipientInfo = getPrimaryRecipientInfo(settings);
+  
+  // 取得案件編號：優先使用外部傳入值，次之從原始信件主旨擷取
+  let caseNumber = explicitCaseNumber || '';
+  if (!caseNumber && originalMessage) {
+    const origSubject = originalMessage.getSubject() || '';
+    const match = origSubject.match(/[#＃](\d{5})/);
+    if (match) caseNumber = `#${match[1]}`;
+  }
+
   // warningName 可能含換行且很長（附帶說明/平台/等級），主旨有長度上限，需壓成單行並截斷
   const subjectPrefix = reminderType === 'twoWeeks' ? '【案件即將逾期】' : '【請確認】';
-  const subject = buildInteractiveSubject(warningName, subjectPrefix);
+  const subject = buildInteractiveSubject(warningName, subjectPrefix, caseNumber);
   const plainBody = `資安預警 - 請確認此資產處理狀態\n警訊名稱：${warningName}\n（此信件需以支援 HTML 的郵件用戶端開啟以顯示確認按鈕）`;
   const sendMode = normalizeInteractiveSendMode(settings.interactiveSendMode);
 
@@ -819,10 +831,11 @@ function previewResendNotify(sheetRow) {
     if (!sheet) throw new Error('找不到 Log 工作表');
 
     const actualRow = normalizeSheetRow(sheetRow, sheet.getLastRow());
-    const rowData = sheet.getRange(actualRow, 1, 1, 10).getDisplayValues()[0];
+    const rowData = sheet.getRange(actualRow, 1, 1, 13).getDisplayValues()[0];
     const warningName = rowData[2];   // C 欄
     const matchedAsset = rowData[3];  // D 欄
     const messageId = rowData[6];     // G 欄
+    const caseNumber = rowData[12] || ''; // M 欄 (Case Number)
 
     const settings = getSystemSettings();
     const recipientInfo = getPrimaryRecipientInfo(settings);
@@ -831,7 +844,7 @@ function previewResendNotify(sheetRow) {
       success: true,
       warningName: warningName,
       matchedAsset: matchedAsset,
-      subject: buildInteractiveSubject(warningName),  // 與實際寄出的主旨一致（已壓成單行並截斷）
+      subject: buildInteractiveSubject(warningName, '【請確認】', caseNumber),  // 與實際寄出的主旨一致（已壓成單行並截斷）
       recipient: recipientInfo.display,
       cc: (settings.assetHitCc || '').trim(),   // J 欄 assetHitCc，與 buildInteractiveEmailOptions 一致
       mode: normalizeInteractiveSendMode(settings.interactiveSendMode),
@@ -855,10 +868,11 @@ function resendInteractiveNotify(sheetRow) {
     if (!sheet) throw new Error('找不到 Log 工作表');
 
     const actualRow = normalizeSheetRow(sheetRow, sheet.getLastRow());
-    const rowData = sheet.getRange(actualRow, 1, 1, 10).getDisplayValues()[0];
+    const rowData = sheet.getRange(actualRow, 1, 1, 13).getDisplayValues()[0];
     const warningName = rowData[2];   // C 欄
     const matchedAsset = rowData[3];  // D 欄
     const messageId = rowData[6];     // G 欄
+    const caseNumber = rowData[12] || ''; // M 欄 (Case Number)
 
     if (!messageId) {
       return { success: false, error: '此記錄無原始信件 ID，無法補寄' };
@@ -872,7 +886,7 @@ function resendInteractiveNotify(sheetRow) {
 
     const settings = getSystemSettings();
     // 直接呼叫會拋錯的核心，讓真實錯誤訊息回報給前端（而非泛用的「寄送失敗」）
-    deliverInteractiveNotify(warningName, matchedAsset, originalMessage, settings);
+    deliverInteractiveNotify(warningName, matchedAsset, originalMessage, settings, null, caseNumber);
     return {
       success: true,
       recipient: getPrimaryRecipientInfo(settings).display,
@@ -1457,7 +1471,7 @@ function processSingleMessage(message, assetList, settings) {
 
     // 一律轉寄資訊組確認（互動信）開啟時取代原邏輯
     if (settings.confirmForwardNotify) {
-      sendInteractiveNotify(fixedWarningName, fixedAsset, message, settings);
+      sendInteractiveNotify(fixedWarningName, fixedAsset, message, settings, null, caseNumber);
       logExecutionResult('ALERT', fixedWarningName, fixedAsset, '已寄出互動確認信', msgId, emailDate, hasReply, '', '', '', caseNumber);
       return;
     }
@@ -1494,7 +1508,7 @@ function processSingleMessage(message, assetList, settings) {
   // ===== 一律轉寄資訊組確認（互動信）：開啟時取代原有命中/未使用邏輯 =====
   if (settings.confirmForwardNotify) {
     const matchedAssetStr = uniqueAssets.length ? uniqueAssets.join(', ') : '';
-    sendInteractiveNotify(warningName, matchedAssetStr, message, settings);
+    sendInteractiveNotify(warningName, matchedAssetStr, message, settings, null, caseNumber);
     // 不自動標記未使用，保留待資訊組於信中確認（Dashboard 顯示待確認）
     logExecutionResult(
       uniqueAssets.length ? 'ALERT' : 'SAFE',
