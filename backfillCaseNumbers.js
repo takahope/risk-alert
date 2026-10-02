@@ -1,6 +1,6 @@
 /**
  * 補填 SystemLogs 近一個月內的案件編號 (M 欄)
- * 依據 G 欄的 Message ID 從 Gmail 取得信件主旨，擷取 5 碼案件編號（例如 #11111 或 ＃11111）並回填至 M 欄 (Case Number)
+ * 依據 G 欄的 Message ID 從 Gmail 取得信件主旨，以 extractCaseNumber() 擷取案件編號（例如 #11111 或 ＃11111）並回填至 M 欄 (Case Number)
  * 可直接在 Google Apps Script 編輯器上方函式選單中選擇此函式並點擊「執行」
  *
  * @returns {string} 執行結果統計摘要
@@ -77,15 +77,14 @@ function backfillRecentCaseNumbers() {
       }
 
       const subject = message.getSubject() || '';
-      const match = subject.match(/[#＃](\d{5})/);
-      if (match) {
-        const caseNumber = `#${match[1]}`;
+      const caseNumber = extractCaseNumber(subject);
+      if (caseNumber) {
         sheet.getRange(actualRow, 13).setValue(caseNumber);
         updatedCount++;
         console.log(`✅ 第 ${actualRow} 列 [${emailDateStr}] 補填成功: ${caseNumber} (主旨: ${subject})`);
       } else {
         notFoundInSubject++;
-        console.log(`ℹ️ 第 ${actualRow} 列 [${emailDateStr}] 主旨無 5 碼案件編號 (主旨: ${subject})`);
+        console.log(`ℹ️ 第 ${actualRow} 列 [${emailDateStr}] 主旨無案件編號 (主旨: ${subject})`);
       }
     } catch (e) {
       fetchFailed++;

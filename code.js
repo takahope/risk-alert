@@ -489,9 +489,7 @@ function deliverInteractiveNotify(warningName, matchedAsset, originalMessage, se
   // 取得案件編號：優先使用外部傳入值，次之從原始信件主旨擷取
   let caseNumber = explicitCaseNumber || '';
   if (!caseNumber && originalMessage) {
-    const origSubject = originalMessage.getSubject() || '';
-    const match = origSubject.match(/[#＃](\d{5})/);
-    if (match) caseNumber = `#${match[1]}`;
+    caseNumber = extractCaseNumber(originalMessage.getSubject());
   }
 
   // warningName 可能含換行且很長（附帶說明/平台/等級），主旨有長度上限，需壓成單行並截斷
@@ -640,6 +638,7 @@ function getSystemSettings() {
     interactiveSendMode: interactiveSendMode,     // R2: 互動信寄送模式
     autoResendInteractive: sheet.getRange("S2").getDisplayValue() === "是", // S2: 逾期一個月自動補寄
     autoResendTwoWeeksInteractive: sheet.getRange("T2").getDisplayValue() === "是", // T2: 逾期兩週自動補寄
+    dedupeByCaseNumber: sheet.getRange("U2").getDisplayValue() === "是", // U2: 案件編號去重
     assetHitCc: assetHitCcList.join(', '),                              // J 欄: 命中資產通知 CC
     notInUseCc: notInUseCcList.join(', '),                              // K 欄: 未使用寄信通知 CC
     processedCc: processedCcList.join(', '),                            // L 欄: 已處理寄信通知 CC
@@ -681,6 +680,7 @@ function updateSystemSetting(key, isEnabled) {
   if (key === 'confirmForwardNotify') sheet.getRange("Q2").setValue(val); // Q2: 一律轉寄資訊組確認
   if (key === 'autoResendInteractive') sheet.getRange("S2").setValue(val); // S2: 逾期一個月自動補寄
   if (key === 'autoResendTwoWeeksInteractive') sheet.getRange("T2").setValue(val); // T2: 逾期兩週自動補寄
+  if (key === 'dedupeByCaseNumber') sheet.getRange("U2").setValue(val); // U2: 案件編號去重
 
   SpreadsheetApp.flush();
   return { success: true };
@@ -926,6 +926,7 @@ function autoResendOverdueInteractiveEmails(settings) {
 
     for (let i = 0; i < data.length; i++) {
       const row = data[i];
+      const status = row[1];
       const warningName = row[2];
       const matchedAsset = row[3];
       let action = row[4] || '';
@@ -936,10 +937,13 @@ function autoResendOverdueInteractiveEmails(settings) {
       // 1. 已由人工處理（有 Operator）則跳過
       if (operator && operator.trim() !== '') continue;
 
-      // 2. 缺少信件時間或 Message ID 則跳過
+      // 2. 重複案件紀錄由同案首次紀錄負責通知，不補寄
+      if (status === 'DUPLICATE') continue;
+
+      // 3. 缺少信件時間或 Message ID 則跳過
       if (!msgId || !emailDateStr) continue;
 
-      // 3. 解析信件時間與計算經過時間
+      // 4. 解析信件時間與計算經過時間
       const parsedDate = new Date(String(emailDateStr).trim().replace(' ', 'T'));
       if (isNaN(parsedDate.getTime())) continue;
       const elapsed = now - parsedDate.getTime();
@@ -1372,6 +1376,8 @@ function processIncomingEmails() {
   ensureLogSheetExists();
   const assetList = fetchComparisonData();
   const processedMessageIds = fetchProcessedMessageIds();
+  // U2 開啟時載入已處理案件編號；關閉時傳 null，維持只用 Message ID 去重的原行為
+  const processedCaseNumbers = settings.dedupeByCaseNumber ? fetchProcessedCaseNumbers() : null;
   let processCount = 0;
 
   threads.forEach(thread => {
@@ -1383,7 +1389,7 @@ function processIncomingEmails() {
       // 雙重防護：如果設定只掃未讀，但信已讀，則跳過
       if (!settings.scanRead && !message.isUnread()) return;
 
-      processSingleMessage(message, assetList, settings);
+      processSingleMessage(message, assetList, settings, processedCaseNumbers);
       processCount++;
       
       if (message.isUnread()) {
@@ -1422,17 +1428,19 @@ function scheduledDailyOverdueCheck() {
   return resendSummary;
 }
 
-function processSingleMessage(message, assetList, settings) {
+/**
+ * @param {Map<string, number>|null} [processedCaseNumbers=null] - 已處理案件編號（U2 案件編號去重開啟時才有值）；
+ *   本函式會把新成功處理的案號加入，讓同一次掃描內的同案重送也會被去重
+ */
+function processSingleMessage(message, assetList, settings, processedCaseNumbers = null) {
   const body = message.getPlainBody();
   const warningInfo = extractWarningInfo(body);
   const warningName = warningInfo.displayName;
   const matchFields = warningInfo.matchFields;
   const msgId = message.getId();
   
-  // [新增] 提取信件主旨中的案件編號（支援全形/半形井字號接5位數字，如 ＃11111 或 #11111）
-  const subject = message.getSubject() || '';
-  const caseMatch = subject.match(/[#＃](\d{5})/);
-  const caseNumber = caseMatch ? `#${caseMatch[1]}` : '';
+  // [新增] 提取信件主旨中的案件編號（如 ＃13875 或 #13875）
+  const caseNumber = extractCaseNumber(message.getSubject());
 
   // [新增] 提取信件收到時間並格式化
   const emailDate = Utilities.formatDate(message.getDate(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm:ss");
@@ -1463,16 +1471,37 @@ function processSingleMessage(message, assetList, settings) {
       }
     }
   }
+
+  // 寫入紀錄；成功處理（ALERT/SAFE）的案號同步加入去重清單
+  function logResult(status, name, asset, action, notInUseValue) {
+    const sheetRow = logExecutionResult(status, name, asset, action, msgId, emailDate, hasReply, notInUseValue, '', '', caseNumber);
+    const isProcessed = status === 'ALERT' || status === 'SAFE';
+    if (processedCaseNumbers && caseNumber && isProcessed && !processedCaseNumbers.has(caseNumber)) {
+      processedCaseNumbers.set(caseNumber, sheetRow);
+    }
+  }
+
+  // 案件去重：同案號已成功處理過時只記錄 DUPLICATE、不觸發任何通知，回傳 true 供呼叫端略過
+  function skipIfDuplicateCase(name, asset) {
+    if (!processedCaseNumbers || !caseNumber || !processedCaseNumbers.has(caseNumber)) return false;
+    const firstRow = processedCaseNumbers.get(caseNumber);
+    const firstRowNote = firstRow ? `（同案首次紀錄：第 ${firstRow} 列）` : '';
+    logResult('DUPLICATE', name, asset, `重複案件，略過通知${firstRowNote}`, '');
+    return true;
+  }
   
   // [新增] 特殊處理：如果包含「DN 與 IP 黑名單」關鍵字，直接使用固定值
   if (warningInfo.isBlacklistAlert && !warningName) {
     const fixedWarningName = 'DN 與 IP 黑名單更新';
     const fixedAsset = 'DN 與 IP 黑名單';
 
+    if (skipIfDuplicateCase(fixedWarningName, fixedAsset)) return;
+
     // 一律轉寄資訊組確認（互動信）開啟時取代原邏輯
     if (settings.confirmForwardNotify) {
-      sendInteractiveNotify(fixedWarningName, fixedAsset, message, settings, null, caseNumber);
-      logExecutionResult('ALERT', fixedWarningName, fixedAsset, '已寄出互動確認信', msgId, emailDate, hasReply, '', '', '', caseNumber);
+      // 寄送失敗記為 ERROR（不列入案件去重），讓同案重送時仍會重新通知
+      const sent = sendInteractiveNotify(fixedWarningName, fixedAsset, message, settings, null, caseNumber);
+      logResult(sent ? 'ALERT' : 'ERROR', fixedWarningName, fixedAsset, sent ? '已寄出互動確認信' : '互動確認信寄送失敗', '');
       return;
     }
 
@@ -1484,14 +1513,16 @@ function processSingleMessage(message, assetList, settings) {
     } else if (settings.chatNotify) {
       sendToChat(`🚨 **[DN 與 IP 黑名單更新]**\n已偵測到黑名單更新通知`);
     }
-    logExecutionResult('ALERT', fixedWarningName, fixedAsset, actionLog, msgId, emailDate, hasReply, notInUse, '', '', caseNumber);
+    logResult('ALERT', fixedWarningName, fixedAsset, actionLog, notInUse);
     return;
   }
   
   if (!warningName) {
+    if (skipIfDuplicateCase('解析失敗', 'N/A')) return;
+
     const errorMsg = `無法提取警訊名稱或漏洞說明`;
     // [修改] 不自動存入郵件內容，改為用戶點擊時才載入
-    logExecutionResult('ERROR', '解析失敗', 'N/A', errorMsg, msgId, emailDate, hasReply, notInUse, '', '', caseNumber);
+    logResult('ERROR', '解析失敗', 'N/A', errorMsg, notInUse);
     if (settings.chatNotify) sendToChat(`⚠️ 錯誤報告：${errorMsg}`);
     return; 
   }
@@ -1504,32 +1535,32 @@ function processSingleMessage(message, assetList, settings) {
   // [新增] 去除重複的資產（不區分大小寫）
   const uniqueAssets = [...new Set(matchedAssets.map(a => a.toLowerCase()))]
     .map(lowerAsset => matchedAssets.find(a => a.toLowerCase() === lowerAsset));
+  const matchedAssetStr = uniqueAssets.join(', ');
+
+  // 重複案件也記下警訊名稱與命中資產，必要時可從 Dashboard「補寄」重新通知
+  if (skipIfDuplicateCase(warningName, matchedAssetStr || '無相關資產')) return;
 
   // ===== 一律轉寄資訊組確認（互動信）：開啟時取代原有命中/未使用邏輯 =====
   if (settings.confirmForwardNotify) {
-    const matchedAssetStr = uniqueAssets.length ? uniqueAssets.join(', ') : '';
-    sendInteractiveNotify(warningName, matchedAssetStr, message, settings, null, caseNumber);
+    const sent = sendInteractiveNotify(warningName, matchedAssetStr, message, settings, null, caseNumber);
     // 不自動標記未使用，保留待資訊組於信中確認（Dashboard 顯示待確認）
-    logExecutionResult(
-      uniqueAssets.length ? 'ALERT' : 'SAFE',
-      warningName,
-      matchedAssetStr || '無相關資產',
-      '已寄出互動確認信',
-      msgId, emailDate, hasReply, '', '', '', caseNumber
-    );
+    // 寄送失敗記為 ERROR（不列入案件去重），讓同案重送時仍會重新通知
+    const status = !sent ? 'ERROR' : (uniqueAssets.length ? 'ALERT' : 'SAFE');
+    logResult(status, warningName, matchedAssetStr || '無相關資產', sent ? '已寄出互動確認信' : '互動確認信寄送失敗', '');
     return;
   }
 
   if (uniqueAssets.length > 0) {
     // ===== 有命中資產：通知 Person A（由 assetHitNotify 控制）=====
-    const matchedAssetStr = uniqueAssets.join(', ');
-    
     let actionLog = '僅紀錄';
     
     // 判斷 assetHitNotify（命中資產通知 Person A）
     if (settings.assetHitNotify) {
-      // 轉寄給 Person A
-      sendEmailForPersonA(warningName, matchedAssetStr, message, settings);
+      // 轉寄給 Person A；寄送失敗記為 ERROR（不列入案件去重）
+      if (!sendEmailForPersonA(warningName, matchedAssetStr, message, settings)) {
+        logResult('ERROR', warningName, matchedAssetStr, '轉寄給 Person A 失敗', '');
+        return;
+      }
       actionLog = '已轉寄給 Person A';
     } else if (settings.assetHitAutoDraft) {
       // 建立轉寄草稿給 Person A（但不自動寄出）
@@ -1539,15 +1570,18 @@ function processSingleMessage(message, assetList, settings) {
       sendToChat(`🚨 **[資產命中] (通知功能未啟用)**\n偵測資產：${matchedAssetStr}\n警訊資訊：${warningName}`);
     }
     // 記錄結果（有命中資產 = 有使用，不標記「未使用」）
-    logExecutionResult('ALERT', warningName, matchedAssetStr, actionLog, msgId, emailDate, hasReply, '', '', '', caseNumber);
+    logResult('ALERT', warningName, matchedAssetStr, actionLog, '');
   } else {
     // ===== 無命中資產 = 未使用此資產：由 notInUseSendEmail 控制 =====
     let actionLog = '僅紀錄';
     
     // 判斷 notInUseSendEmail（未使用寄信通知）
     if (settings.notInUseSendEmail) {
-      // 直接寄信回覆寄件者
-      sendEmailReplyToSenderB(warningName, message, settings);
+      // 直接寄信回覆寄件者；寄送失敗記為 ERROR（不列入案件去重）
+      if (!sendEmailReplyToSenderB(warningName, message, settings)) {
+        logResult('ERROR', warningName, '無相關資產', '回覆寄件者失敗 (未使用)', '');
+        return;
+      }
       actionLog = '已直接寄信回覆 (未使用)';
     } else if (settings.notInUseAutoDraft) {
       // 建立回覆草稿
@@ -1555,13 +1589,23 @@ function processSingleMessage(message, assetList, settings) {
       actionLog = '已建立回覆草稿';
     }
     // 記錄結果（無命中資產 = 未使用）
-    logExecutionResult('SAFE', warningName, '無相關資產', actionLog, msgId, emailDate, hasReply, '未使用', '', '', caseNumber);
+    logResult('SAFE', warningName, '無相關資產', actionLog, '未使用');
   }
 }
 
 // ==========================================
 // 4. 資料提取與資料庫服務
 // ==========================================
+
+/**
+ * 從信件主旨擷取案件編號（支援全形/半形井字號接 5 位以上數字，如 ＃13875 或 #13875）
+ * @param {string} subject - 信件主旨
+ * @returns {string} 標準化案件編號（例如 '#13875'），找不到時回傳空字串
+ */
+function extractCaseNumber(subject) {
+  const match = String(subject || '').match(/[#＃](\d{5,})/);
+  return match ? `#${match[1]}` : '';
+}
 
 function extractWarningInfo(text) {
   // 警訊名稱
@@ -1662,13 +1706,41 @@ function fetchProcessedMessageIds() {
   return ids;
 }
 
+/**
+ * 讀取已成功處理（ALERT/SAFE）的案件編號，供案件去重使用。
+ * ERROR（解析失敗/寄送失敗）與 DUPLICATE 列不列入，讓同案重送時仍會重新處理。
+ * 讀取失敗時回傳空 Map（不去重），寧可重複通知也不漏掉警訊。
+ * @returns {Map<string, number>} 案件編號 → 首次紀錄的實際列號（含標題列）
+ */
+function fetchProcessedCaseNumbers() {
+  const caseRows = new Map();
+  try {
+    const sheet = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID).getSheetByName(CONFIG.LOG_SHEET_NAME);
+    if (!sheet) return caseRows;
+    const lastRow = sheet.getLastRow();
+    if (lastRow <= 1) return caseRows;
+    // 分開讀取 B 欄 (Status) 與 M 欄 (Case Number)，避免連帶讀入 K 欄的大量信件內容
+    const statuses = sheet.getRange(2, 2, lastRow - 1, 1).getDisplayValues();
+    const caseNumbers = sheet.getRange(2, 13, lastRow - 1, 1).getDisplayValues();
+    for (let i = 0; i < statuses.length; i++) {
+      const status = statuses[i][0];
+      const caseNumber = String(caseNumbers[i][0] || '').trim();
+      if (!caseNumber || (status !== 'ALERT' && status !== 'SAFE')) continue;
+      if (!caseRows.has(caseNumber)) caseRows.set(caseNumber, i + 2);
+    }
+  } catch (e) {
+    console.error("讀取已處理案件編號失敗: " + e.message);
+  }
+  return caseRows;
+}
+
 function ensureSettingsSheetExists() {
   const ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
   let settingSheet = ss.getSheetByName(CONFIG.SETTINGS_SHEET_NAME);
   if (!settingSheet) {
     settingSheet = ss.insertSheet(CONFIG.SETTINGS_SHEET_NAME);
-    settingSheet.appendRow(['掃描已讀信件 (A2)', '開啟自動草稿 (B2)', '開啟Chat通知 (C2)', '授權使用者 (D欄)', '使用者姓名 (E欄)', '保留欄位 (F欄)', '未使用寄信通知 (G2)', '已處理寄信通知 (H2)', '命中資產通知 (I2)', '命中資產CC (J2)', '未使用CC (K2)', '已處理CC (L2)', '命中資產主要收件人 (M2)', '命中資產自動草稿 (N2)', '未使用自動草稿 (O2)', '已處理自動草稿 (P2)', '一律轉寄資訊組確認 (Q2)', '互動信寄送模式 (R2)', '逾期一個月自動補寄 (S2)', '逾期兩週自動補寄 (T2)']);
-    settingSheet.appendRow(['否', '是', '是', '', '', '', '否', '否', '是', '', '', '', CONFIG.PERSON_A_EMAIL, '否', '否', '否', '否', 'groupTo', '否', '否']);
+    settingSheet.appendRow(['掃描已讀信件 (A2)', '開啟自動草稿 (B2)', '開啟Chat通知 (C2)', '授權使用者 (D欄)', '使用者姓名 (E欄)', '保留欄位 (F欄)', '未使用寄信通知 (G2)', '已處理寄信通知 (H2)', '命中資產通知 (I2)', '命中資產CC (J2)', '未使用CC (K2)', '已處理CC (L2)', '命中資產主要收件人 (M2)', '命中資產自動草稿 (N2)', '未使用自動草稿 (O2)', '已處理自動草稿 (P2)', '一律轉寄資訊組確認 (Q2)', '互動信寄送模式 (R2)', '逾期一個月自動補寄 (S2)', '逾期兩週自動補寄 (T2)', '案件編號去重 (U2)']);
+    settingSheet.appendRow(['否', '是', '是', '', '', '', '否', '否', '是', '', '', '', CONFIG.PERSON_A_EMAIL, '否', '否', '否', '否', 'groupTo', '否', '否', '是']);
     SpreadsheetApp.flush();
     return;
   }
@@ -1692,6 +1764,13 @@ function ensureSettingsSheetExists() {
   }
   if (!settingSheet.getRange("T2").getDisplayValue()) {
     settingSheet.getRange("T2").setValue('否');
+  }
+  if (settingSheet.getLastColumn() < 21 || !settingSheet.getRange("U1").getDisplayValue()) {
+    settingSheet.getRange("U1").setValue('案件編號去重 (U2)');
+  }
+  // 既有試算表升級時 U2 為空，預設開啟案件編號去重
+  if (!settingSheet.getRange("U2").getDisplayValue()) {
+    settingSheet.getRange("U2").setValue('是');
   }
   SpreadsheetApp.flush();
 }
@@ -1811,6 +1890,9 @@ function ensureLogSheetExists() {
   }
 }
 
+/**
+ * @returns {number|null} 新增紀錄的實際列號（含標題列），寫入失敗時為 null
+ */
 function logExecutionResult(status, warningName, asset, action, msgId, emailDate, hasReply = '', notInUse = '', emailContent = '', falsePositive = '', caseNumber = '') {
   try {
     const sheet = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID).getSheetByName(CONFIG.LOG_SHEET_NAME);
@@ -1818,10 +1900,12 @@ function logExecutionResult(status, warningName, asset, action, msgId, emailDate
       const time = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm:ss");
       // 寫入順序：K 欄為 Email Content，L 欄為 False Positive，M 欄為 Case Number
       sheet.appendRow([time, status, warningName, asset, action, emailDate, msgId, hasReply, notInUse, '', emailContent, falsePositive, caseNumber]);
+      return sheet.getLastRow();
     }
   } catch (e) {
     console.error("寫入 Log 失敗: " + e.message);
   }
+  return null;
 }
 
 // ==========================================

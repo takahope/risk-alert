@@ -25,7 +25,7 @@ This is a **Google Apps Script (GAS)** web application that automates security v
 1. `processIncomingEmails()` (time-driven trigger) → scans Gmail for matching sender + subject keywords
 2. Extracts Chinese-format warning info using regex (`警訊名稱[：:]`, `漏洞說明[：:]`)
 3. Matches against Google Sheet asset list → creates Gmail drafts accordingly
-4. Logs results to `SystemLogs` sheet with deduplication via Gmail Message ID
+4. Logs results to `SystemLogs` sheet with deduplication via Gmail Message ID, plus case-number deduplication (U2): a message whose subject case number (e.g. `#13875`, parsed by `extractCaseNumber()`) already has an `ALERT`/`SAFE` row is logged as `DUPLICATE` and triggers no notification. Failed sends are logged as `ERROR` so a re-sent case is processed again
 
 ### Google Sheets Structure
 - **Sheet1**: Asset list (columns A, B, C) used for vulnerability keyword matching
@@ -35,7 +35,9 @@ This is a **Google Apps Script (GAS)** web application that automates security v
   - N2: assetHitAutoDraft, O2: notInUseAutoDraft, P2: processedAutoDraft (per-function auto-draft toggles)
   - Q2: confirmForwardNotify (always send an interactive HTML confirmation email to the primary recipient regardless of asset hit; replaces the per-hit forward/draft logic when on)
   - R2: interactiveSendMode (`perRecipient` sends one interactive email per primary recipient; `groupTo` sends one email to the full To list)
-- **SystemLogs**: Execution history; column G stores Gmail Message ID for deduplication; `sheetRow` values passed from frontend are actual 1-based spreadsheet row numbers (including header row)
+  - S2: autoResendInteractive (one-month overdue resend), T2: autoResendTwoWeeksInteractive (two-week overdue resend)
+  - U2: dedupeByCaseNumber (case-number deduplication; defaults to "是" when blank)
+- **SystemLogs**: Execution history; column G stores Gmail Message ID for deduplication; column M stores the case number; column B status is `ALERT`/`SAFE`/`ERROR`/`DUPLICATE` (`DUPLICATE` rows count as resolved in the Dashboard and are skipped by overdue auto-resend); `sheetRow` values passed from frontend are actual 1-based spreadsheet row numbers (including header row)
 
 ## Key Patterns
 

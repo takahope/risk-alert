@@ -949,6 +949,7 @@
       .tag-safe { background-color: #e6f4ea; color: var(--success-color); }
       .tag-error { background-color: #333; color: #fff; }
       .tag-pending { background-color: #fff3cd; color: #8a6d00; }
+      .tag-duplicate { background-color: #edf2f7; color: #4a5568; }
 
       /* 逾期未處理（信件超過兩週未決定）標示 */
       tr.row-overdue { background-color: #fff5f5; }
@@ -2143,6 +2144,18 @@
               </label>
             </div>
 
+            <!-- 案件編號去重 -->
+            <div class="settings-row">
+              <div class="settings-info">
+                <div class="settings-label">案件編號去重</div>
+                <div class="settings-description">開啟後，主旨案件編號（如 #13875）已成功處理過的重送信件只記錄為「🔁 重複」，<strong>不再觸發任何通知</strong>；若重送內容其實有更新，可在該筆紀錄按「📨 補寄」重新通知。</div>
+              </div>
+              <label class="settings-switch">
+                <input type="checkbox" id="setting-dedupeByCaseNumber" onchange="updateSettingValue('dedupeByCaseNumber')">
+                <span class="slider"></span>
+              </label>
+            </div>
+
             <!-- 寄送互動測試信 -->
             <div class="settings-cc-row">
               <div class="settings-cc-label">🧪 互動信測試</div>
@@ -2374,6 +2387,7 @@
               <label><input type="checkbox" id="filter-alert" checked onchange="applyFilters()"> ⚠️ 風險</label>
               <label><input type="checkbox" id="filter-safe" checked onchange="applyFilters()"> ✅ 安全</label>
               <label><input type="checkbox" id="filter-error" checked onchange="applyFilters()"> ❌ 錯誤</label>
+              <label><input type="checkbox" id="filter-duplicate" checked onchange="applyFilters()"> 🔁 重複</label>
             </div>
           </div>
 
@@ -2548,10 +2562,16 @@
         return row ? Number(row[11]) : null;
       }
 
-      // 以「操作者(operator / row[9])」是否有值，作為「人工是否已做出決定」的唯一判準。
+      // 重複案件(DUPLICATE)：同案號已由首次紀錄負責通知，本筆只留存紀錄
+      function isDuplicate(row) {
+        return Boolean(row && row[1] === 'DUPLICATE');
+      }
+
+      // 以「操作者(operator / row[9])」是否有值，作為「人工是否已做出決定」的判準。
       // 掃描流程從不寫入 operator，故未命中列(operator 空)會保留按鈕、顯示「待確認」。
+      // 重複案件不需人工決定，一律視為已結案（不算待處理、不算逾期）。
       function isResolved(row) {
-        return Boolean(row && row[9]);
+        return Boolean(row && (row[9] || isDuplicate(row)));
       }
 
       function hasUsageStatus(row) {
@@ -2743,6 +2763,7 @@
         const showAlert = document.getElementById('filter-alert').checked;
         const showSafe = document.getElementById('filter-safe').checked;
         const showError = document.getElementById('filter-error').checked;
+        const showDuplicate = document.getElementById('filter-duplicate').checked;
         const assetFilter = document.getElementById('filter-asset').value;
         const onlyPending = document.getElementById('filter-pending').checked;
         const onlyNotInUse = document.getElementById('filter-not-in-use').checked;
@@ -2756,6 +2777,7 @@
           if (status === 'ALERT' && !showAlert) return false;
           if (status === 'SAFE' && !showSafe) return false;
           if (status === 'ERROR' && !showError) return false;
+          if (status === 'DUPLICATE' && !showDuplicate) return false;
 
           // 待處理篩選 (僅顯示仍需使用者操作使用狀態的項目)
           if (onlyPending && !isPendingUsageDecision(row)) return false;
@@ -2803,6 +2825,7 @@
         document.getElementById('filter-alert').checked = true;
         document.getElementById('filter-safe').checked = true;
         document.getElementById('filter-error').checked = true;
+        document.getElementById('filter-duplicate').checked = true;
         document.getElementById('filter-asset').value = '';
         document.getElementById('filter-pending').checked = false;
         document.getElementById('filter-not-in-use').checked = false;
@@ -2917,6 +2940,7 @@
           let statusText = '安全';
           if (status === 'ALERT') { tagClass = 'tag-alert'; statusText = '⚠️ 風險'; }
           else if (status === 'ERROR') { tagClass = 'tag-error'; statusText = '錯誤'; }
+          else if (status === 'DUPLICATE') { tagClass = 'tag-duplicate'; statusText = '🔁 重複'; }
           else if (!isResolved(row)) { tagClass = 'tag-pending'; statusText = '⏳ 待確認'; }
 
           const overdue = isOverdue(row);
@@ -2956,6 +2980,8 @@
             usageStatus = '<span class="tag" style="background:#fff3e0; color:#e65100;">🚫 未使用</span>';
           } else if (isResolved(row) && notInUse === '已處理') {
             usageStatus = '<span class="tag" style="background:#e6f4ea; color:#188038;">✅ 已處理</span>';
+          } else if (isDuplicate(row)) {
+            usageStatus = '<small style="color:#999;">略過通知</small>';
           } else {
             // 未經人工決定（含未命中列）一律保留按鈕，讓使用者自行判斷
             usageStatus = `
@@ -3013,6 +3039,8 @@
             mobileUsageStatus = '<span class="mobile-usage-status" style="background:#fff3e0; color:#e65100; padding:4px 8px; border-radius:4px; font-size:12px;">🚫 未使用</span>';
           } else if (isResolved(row) && notInUse === '已處理') {
             mobileUsageStatus = '<span class="mobile-usage-status" style="background:#e6f4ea; color:#188038; padding:4px 8px; border-radius:4px; font-size:12px;">✅ 已處理</span>';
+          } else if (isDuplicate(row)) {
+            mobileUsageStatus = '<span class="mobile-usage-status" style="color:#999; font-size:12px;">略過通知</span>';
           } else {
             mobileUsageStatus = `
               <div class="mobile-usage-btns">
@@ -3541,10 +3569,13 @@
           let statusText = '安全';
           if (status === 'ALERT') statusText = '風險';
           else if (status === 'ERROR') statusText = '錯誤';
+          else if (status === 'DUPLICATE') statusText = '重複';
           else if (!isResolved(row)) statusText = '待確認';
 
-          // 使用狀態僅在已由人工決定時輸出標記，否則視為待處理
-          const usageText = (isResolved(row) && notInUse) ? notInUse : (isOverdue(row) ? '逾期未處理' : '待處理');
+          // 使用狀態僅在已由人工決定時輸出標記，重複案件標為略過通知，否則視為待處理
+          let usageText = isOverdue(row) ? '逾期未處理' : '待處理';
+          if (isResolved(row) && notInUse) usageText = notInUse;
+          else if (isDuplicate(row)) usageText = '略過通知';
 
           return [index + 1, emailDate || '-', statusText, caseNumber || '-', warningName, asset, action, hasReply || '-', usageText, operator || '-'];
         });
@@ -3635,6 +3666,7 @@
           document.getElementById('setting-interactiveSendMode').value = settings.interactiveSendMode || 'groupTo';
           document.getElementById('setting-autoResendTwoWeeksInteractive').checked = Boolean(settings.autoResendTwoWeeksInteractive);
           document.getElementById('setting-autoResendInteractive').checked = settings.autoResendInteractive;
+          document.getElementById('setting-dedupeByCaseNumber').checked = Boolean(settings.dedupeByCaseNumber);
           
           // 載入主要收件人設定
           console.log('主要收件人:', settings.assetHitRecipients); // Debug log
