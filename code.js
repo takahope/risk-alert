@@ -180,12 +180,15 @@ function handleEmailButtonReply(params) {
       const opInfo = operatorEmail ? getUserDisplayName(operatorEmail) : { displayName: '資訊組同仁' };
       const opDisplayName = opInfo.displayName || operatorEmail || '資訊組同仁';
 
+      // 回信帶入原信的完整內容說明（SystemLogs 的警訊名稱只含第一行）
+      const contentDescription = getContentDescriptionFromMessage(originalMessage);
+
       let replyBody;
       if (status === '未使用') {
-        replyBody = buildNotInUseReplyBody(warningName, matchedAsset, opDisplayName);
+        replyBody = buildNotInUseReplyBody(warningName, matchedAsset, opDisplayName, contentDescription);
       } else {
         const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm:ss");
-        replyBody = buildProcessedReplyBody(warningName, matchedAsset, opDisplayName, timestamp);
+        replyBody = buildProcessedReplyBody(warningName, matchedAsset, opDisplayName, timestamp, contentDescription);
       }
 
       // 依狀態套用對應 CC 設定（未使用 → K 欄 notInUseCc；已處理 → L 欄 processedCc）
@@ -257,13 +260,23 @@ function handleTestButtonReply(params) {
 
       const sampleWarning = '【測試】Apache HTTP Server 多個安全漏洞 (CVE-2024-TEST)';
       const sampleAsset = 'Apache HTTP Server';
+      // 範例內容說明（多行），用來驗證正式回信中「內容說明」區塊的版面
+      const sampleContent = extractContentDescription(
+        '內容說明：\n' +
+        '研究人員發現Apache HTTP Server存在2項高風險安全漏洞(CVE-2024-TEST1及CVE-2024-TEST2)，請儘速確認並進行處置。\n' +
+        '【CVE-2024-TEST1】\n' +
+        '範例漏洞一的說明文字。\n\n' +
+        '【CVE-2024-TEST2】\n' +
+        '範例漏洞二的說明文字。\n' +
+        '影響平台：Apache HTTP Server 2.4.0 至 2.4.58'
+      );
 
       let replyBody;
       if (status === '未使用') {
-        replyBody = buildNotInUseReplyBody(sampleWarning, sampleAsset, handledOperator);
+        replyBody = buildNotInUseReplyBody(sampleWarning, sampleAsset, handledOperator, sampleContent);
       } else {
         const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm:ss");
-        replyBody = buildProcessedReplyBody(sampleWarning, sampleAsset, handledOperator, timestamp);
+        replyBody = buildProcessedReplyBody(sampleWarning, sampleAsset, handledOperator, timestamp, sampleContent);
       }
 
       // 依狀態套用對應 CC 設定（未使用 → K 欄 notInUseCc；已處理 → L 欄 processedCc），與正式流程一致
@@ -787,18 +800,21 @@ function previewUsageStatusEmail(sheetRow, usageStatus) {
     const userInfo = getUserDisplayName(userEmail);
     const settings = getSystemSettings();
 
+    // 與實際寄出相同：從原信取完整內容說明（找不到原信時為空字串，退回無內容說明的版面）
+    const contentDescription = messageId ? getContentDescriptionFromMessage(findMessageById(messageId)) : '';
+
     // 與 applyUsageStatusUpdate 相同的優先序：寄信 > 自動草稿 > 僅標記
     let mode = 'none';
     let body = '';
     if (usageStatus === '未使用') {
       if (settings.notInUseSendEmail) mode = 'send';
       else if (settings.notInUseAutoDraft) mode = 'draft';
-      body = buildNotInUseReplyBody(warningName, matchedAsset, userInfo.displayName);
+      body = buildNotInUseReplyBody(warningName, matchedAsset, userInfo.displayName, contentDescription);
     } else if (usageStatus === '已處理') {
       if (settings.processedSendEmail) mode = 'send';
       else if (settings.processedAutoDraft) mode = 'draft';
       const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm:ss");
-      body = buildProcessedReplyBody(warningName, matchedAsset, userInfo.displayName, timestamp);
+      body = buildProcessedReplyBody(warningName, matchedAsset, userInfo.displayName, timestamp, contentDescription);
     } else {
       throw new Error('未知的使用狀態：' + usageStatus);
     }
@@ -1434,13 +1450,14 @@ function scheduledDailyOverdueCheck() {
  */
 function processSingleMessage(message, assetList, settings, processedCaseNumbers = null) {
   const body = message.getPlainBody();
-  const warningInfo = extractWarningInfo(body);
+  const subject = message.getSubject() || '';
+  const warningInfo = extractWarningInfo(body, subject);
   const warningName = warningInfo.displayName;
   const matchFields = warningInfo.matchFields;
   const msgId = message.getId();
   
   // [新增] 提取信件主旨中的案件編號（如 ＃13875 或 #13875）
-  const caseNumber = extractCaseNumber(message.getSubject());
+  const caseNumber = extractCaseNumber(subject);
 
   // [新增] 提取信件收到時間並格式化
   const emailDate = Utilities.formatDate(message.getDate(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm:ss");
@@ -1506,7 +1523,14 @@ function processSingleMessage(message, assetList, settings, processedCaseNumbers
     }
 
     let actionLog = '僅紀錄 (自動草稿已關閉)';
-    if (settings.assetHitAutoDraft) {
+    if (settings.assetHitNotify) {
+      // 轉寄給主要收件人；寄送失敗記為 ERROR（不列入案件去重）
+      if (!sendEmailForPersonA(fixedWarningName, fixedAsset, message, settings)) {
+        logResult('ERROR', fixedWarningName, fixedAsset, '轉寄給 Person A 失敗', '');
+        return;
+      }
+      actionLog = '已轉寄給 Person A';
+    } else if (settings.assetHitAutoDraft) {
       // 建立通知草稿給 Person A
       createDraftForPersonA(fixedWarningName, fixedAsset, message, settings);
       actionLog = '已建立通知草稿';
@@ -1607,7 +1631,7 @@ function extractCaseNumber(subject) {
   return match ? `#${match[1]}` : '';
 }
 
-function extractWarningInfo(text) {
+function extractWarningInfo(text, subject = '') {
   // 警訊名稱
   const nameRegex = /警訊名稱[：:]\s*(.+)/i;
   // 漏洞說明
@@ -1631,8 +1655,8 @@ function extractWarningInfo(text) {
   const platform = (platformMatch && platformMatch[1]) ? platformMatch[1].trim() : null;
   const level = (levelMatch && levelMatch[1]) ? levelMatch[1].trim() : null;
   
-  // [新增] 檢查是否包含「DN 與 IP 黑名單」關鍵字（不需要冒號格式）
-  const hasBlacklistKeyword = /DN\s*與\s*IP\s*黑名單/i.test(text);
+  // [修改] 檢查內文或主旨是否包含「DN 與 IP 黑名單」關鍵字（不需要冒號格式）
+  const hasBlacklistKeyword = /DN\s*與\s*IP\s*黑名單/i.test(text) || /DN\s*與\s*IP\s*黑名單/i.test(subject);
   
   // 組合顯示結果
   let displayName = '';
@@ -1665,6 +1689,61 @@ function extractWarningInfo(text) {
     matchFields: [name, desc, content, platform, level].filter(Boolean),
     isBlacklistAlert: hasBlacklistKeyword  // [新增] 標記是否包含黑名單關鍵字
   };
+}
+
+// 警訊信中的欄位標題；擷取多行欄位內容時，遇到行首的這些標題即視為該欄位結束
+const ALERT_FIELD_LABELS = ['警訊名稱', '漏洞說明', '內容說明', '影響平台', '影響等級'];
+// 回信中帶入的「內容說明」字數上限，超過會截斷
+const CONTENT_DESCRIPTION_MAX_LENGTH = 2000;
+
+/**
+ * 擷取「內容說明」的完整多行文字（extractWarningInfo 只取第一行，僅用於顯示名稱與資產比對）。
+ * 從「內容說明：」之後開始，到下一個欄位標題（行首）為止；供回覆原始寄件者的信件本文使用。
+ * @param {string} text - 信件純文字內容
+ * @returns {string} 整理後的內容說明；找不到或內容為空時回傳空字串
+ */
+function extractContentDescription(text) {
+  if (!text) return '';
+  const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
+  const startRegex = /內容說明[：:]/;
+  const stopRegex = new RegExp('^\\s*(?:' + ALERT_FIELD_LABELS.join('|') + ')\\s*[：:]');
+
+  const startIndex = lines.findIndex(line => startRegex.test(line));
+  if (startIndex === -1) return '';
+
+  // 起始行只取冒號之後的文字（冒號後可能直接換行，此時為空字串）
+  const startLine = lines[startIndex];
+  const collected = [startLine.slice(startLine.search(startRegex)).replace(startRegex, '')];
+  for (let i = startIndex + 1; i < lines.length; i++) {
+    if (stopRegex.test(lines[i])) break; // 行首遇到下一個欄位標題即結束
+    collected.push(lines[i]);
+  }
+
+  let content = collected
+    .map(line => line.replace(/\s+$/, ''))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  if (content.length > CONTENT_DESCRIPTION_MAX_LENGTH) {
+    content = content.slice(0, CONTENT_DESCRIPTION_MAX_LENGTH).replace(/\s+$/, '') + '\n（以下省略，詳見原信）';
+  }
+  return content;
+}
+
+/**
+ * 從 Gmail 訊息取出完整內容說明；訊息不存在或讀取失敗時回傳空字串（回信退回無內容說明的版面）。
+ * @param {GmailMessage|null} message
+ * @returns {string}
+ */
+function getContentDescriptionFromMessage(message) {
+  if (!message) return '';
+  try {
+    return extractContentDescription(message.getPlainBody());
+  } catch (e) {
+    console.error('擷取內容說明失敗: ' + e.message);
+    return '';
+  }
 }
 
 /**
@@ -2057,21 +2136,32 @@ function sendEmailReplyToSenderB(warningName, originalMessage, settings) {
 }
 
 /**
+ * 產生回覆本文中的「內容說明」區塊；沒有內容時回傳空字串，讓本文與未帶內容說明時完全相同。
+ * @param {string} [contentDescription] - extractContentDescription 的結果
+ * @returns {string}
+ */
+function formatContentDescriptionBlock(contentDescription) {
+  const content = String(contentDescription || '').trim();
+  return content ? `內容說明：\n${content}\n\n` : '';
+}
+
+/**
  * 建立「未使用」情境的回覆本文（模擬點擊者本人回信樣態）
  * 寄信、草稿、預覽彈窗三處共用，確保內容一致。
  * @param {string} warningName - 警訊名稱
  * @param {string} matchedAsset - 命中資產
  * @param {string} userDisplayName - 操作者顯示名稱
+ * @param {string} [contentDescription] - 原信的完整內容說明；有值時插入警訊名稱下方
  * @returns {string} 回覆本文
  */
-function buildNotInUseReplyBody(warningName, matchedAsset, userDisplayName) {
+function buildNotInUseReplyBody(warningName, matchedAsset, userDisplayName, contentDescription) {
   return `
 您好，
 
 已收到漏洞預警通知：
 「${warningName}」
 
-經人工確認，未使用相關產品。
+${formatContentDescriptionBlock(contentDescription)}經人工確認，未使用相關產品。
 感謝通知。
 
 處理人員：${userDisplayName}
@@ -2086,16 +2176,17 @@ function buildNotInUseReplyBody(warningName, matchedAsset, userDisplayName) {
  * @param {string} matchedAsset - 命中資產
  * @param {string} userDisplayName - 操作者顯示名稱
  * @param {string} timestamp - 處理時間
+ * @param {string} [contentDescription] - 原信的完整內容說明；有值時插入警訊名稱下方
  * @returns {string} 回覆本文
  */
-function buildProcessedReplyBody(warningName, matchedAsset, userDisplayName, timestamp) {
+function buildProcessedReplyBody(warningName, matchedAsset, userDisplayName, timestamp, contentDescription) {
   return `
 您好，
 
 關於漏洞預警通知：
 「${warningName}」
 
-經評估確認影響範圍，已依防護建議和建議措施，完成必要之風險處置措施和更新修補。
+${formatContentDescriptionBlock(contentDescription)}經評估確認影響範圍，已依防護建議和建議措施，完成必要之風險處置措施和更新修補。
 
 處理人員：${userDisplayName}
 處理時間：${timestamp}
@@ -2116,7 +2207,7 @@ function buildProcessedReplyBody(warningName, matchedAsset, userDisplayName, tim
  */
 function sendEmailForNotInUse(warningName, matchedAsset, userInfo, originalMessage, settings) {
   try {
-    const replyBody = buildNotInUseReplyBody(warningName, matchedAsset, userInfo.displayName);
+    const replyBody = buildNotInUseReplyBody(warningName, matchedAsset, userInfo.displayName, getContentDescriptionFromMessage(originalMessage));
 
     // 組合回覆選項，包含 CC
     const replyOptions = {};
@@ -2161,7 +2252,7 @@ function sendEmailForNotInUse(warningName, matchedAsset, userInfo, originalMessa
  */
 function sendEmailForProcessed(warningName, matchedAsset, userInfo, timestamp, originalMessage, settings) {
   try {
-    const replyBody = buildProcessedReplyBody(warningName, matchedAsset, userInfo.displayName, timestamp);
+    const replyBody = buildProcessedReplyBody(warningName, matchedAsset, userInfo.displayName, timestamp, getContentDescriptionFromMessage(originalMessage));
 
     // 組合回覆選項，包含 CC
     const replyOptions = {};
@@ -2205,7 +2296,7 @@ function sendEmailForProcessed(warningName, matchedAsset, userInfo, timestamp, o
  */
 function createDraftForNotInUse(warningName, matchedAsset, userInfo, originalMessage, settings) {
   try {
-    const replyBody = buildNotInUseReplyBody(warningName, matchedAsset, userInfo.displayName);
+    const replyBody = buildNotInUseReplyBody(warningName, matchedAsset, userInfo.displayName, getContentDescriptionFromMessage(originalMessage));
 
     if (originalMessage) {
       // 在原始執行緒建立回覆草稿
@@ -2239,7 +2330,7 @@ function createDraftForNotInUse(warningName, matchedAsset, userInfo, originalMes
  */
 function createDraftForProcessed(warningName, matchedAsset, userInfo, timestamp, originalMessage, settings) {
   try {
-    const replyBody = buildProcessedReplyBody(warningName, matchedAsset, userInfo.displayName, timestamp);
+    const replyBody = buildProcessedReplyBody(warningName, matchedAsset, userInfo.displayName, timestamp, getContentDescriptionFromMessage(originalMessage));
 
     if (originalMessage) {
       // 在原始執行緒建立回覆草稿
