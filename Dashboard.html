@@ -895,6 +895,8 @@
         display: flex;
         justify-content: space-between;
         align-items: center;
+        flex-wrap: wrap;
+        gap: 8px 16px;
         padding: 12px 16px;
         background: #f1f3f4;
         border-bottom: 1px solid var(--border-color);
@@ -904,6 +906,45 @@
         margin: 0;
         font-size: 14px;
         color: #5f6368;
+      }
+
+      .card-header-actions {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px 14px;
+      }
+
+      .highlight-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 13px;
+        font-weight: 500;
+        color: #5f6368;
+        cursor: pointer;
+        user-select: none;
+        padding: 3px 10px;
+        border-radius: 16px;
+        border: 1px solid #dadce0;
+        background: #fff;
+        transition: background-color 0.2s, border-color 0.2s, color 0.2s;
+      }
+
+      .highlight-toggle:hover {
+        border-color: #f57c00;
+        color: #b45309;
+      }
+
+      .highlight-toggle:has(input:checked) {
+        background-color: #fffbeb;
+        border-color: #f57c00;
+        color: #b45309;
+      }
+
+      .highlight-toggle input[type="checkbox"] {
+        margin: 0;
+        cursor: pointer;
       }
 
       .record-count {
@@ -964,6 +1005,22 @@
         font-weight: 600;
         color: #fff;
         background-color: var(--danger-color);
+        white-space: nowrap;
+      }
+
+      /* 超過一週未處理（信件超過 7 天未決定，手動開關標示） */
+      tr.row-overdue-week { background-color: #fffbeb; }
+      tr.row-overdue-week td:first-child { box-shadow: inset 4px 0 0 0 #f57c00; }
+      .mobile-card.row-overdue-week { border-left: 4px solid #f57c00; background-color: #fffbeb; }
+      .overdue-week-badge {
+        display: inline-block;
+        margin-left: 6px;
+        padding: 2px 6px;
+        border-radius: 8px;
+        font-size: 11px;
+        font-weight: 600;
+        color: #fff;
+        background-color: #f57c00;
         white-space: nowrap;
       }
 
@@ -2427,7 +2484,13 @@
       <div class="card">
         <div class="card-header">
           <h3>📋 詳細紀錄</h3>
-          <span class="record-count">顯示 <span id="showing-count">0</span> / <span id="total-count">0</span> 筆</span>
+          <div class="card-header-actions">
+            <label class="highlight-toggle" title="開啟後將超過一週尚未處理的項目強調標示">
+              <input type="checkbox" id="highlight-one-week" onchange="renderTable()">
+              <span>🔔 標示超過一週未處理</span>
+            </label>
+            <span class="record-count">顯示 <span id="showing-count">0</span> / <span id="total-count">0</span> 筆</span>
+          </div>
         </div>
         <div class="bulk-action-bar">
           <div class="bulk-selection-info">
@@ -2586,7 +2649,8 @@
         return Boolean(getSheetRow(row)) && !isResolved(row);
       }
 
-      // 逾期判定：以信件時間(row[5])為準，尚未人工決定且超過兩週(14 天)
+      // 逾期判定：以信件時間(row[5])為準，尚未人工決定且超過一週(7 天) / 兩週(14 天)
+      const ONE_WEEK_THRESHOLD_MS = 7 * 24 * 60 * 60 * 1000;
       const OVERDUE_THRESHOLD_MS = 14 * 24 * 60 * 60 * 1000;
       function parseEmailDate(emailDate) {
         if (!emailDate) return null;
@@ -2595,11 +2659,19 @@
         return isNaN(parsed.getTime()) ? null : parsed;
       }
 
-      function isOverdue(row) {
+      function isPendingOlderThan(row, thresholdMs) {
         if (!isPendingUsageDecision(row)) return false;
         const parsed = parseEmailDate(row[5]);
         if (!parsed) return false;
-        return (Date.now() - parsed.getTime()) > OVERDUE_THRESHOLD_MS;
+        return (Date.now() - parsed.getTime()) > thresholdMs;
+      }
+
+      function isOverdue(row) {
+        return isPendingOlderThan(row, OVERDUE_THRESHOLD_MS);
+      }
+
+      function isOverOneWeekPending(row) {
+        return isPendingOlderThan(row, ONE_WEEK_THRESHOLD_MS);
       }
 
       function getDisplayData() {
@@ -2930,6 +3002,8 @@
         }
 
         const displayData = getDisplayData();
+        const highlightOneWeekCheckbox = document.getElementById('highlight-one-week');
+        const highlightOneWeek = Boolean(highlightOneWeekCheckbox && highlightOneWeekCheckbox.checked);
 
         document.getElementById('showing-count').textContent = displayData.length;
 
@@ -2944,9 +3018,12 @@
           else if (!isResolved(row)) { tagClass = 'tag-pending'; statusText = '⏳ 待確認'; }
 
           const overdue = isOverdue(row);
+          const oneWeekHighlight = !overdue && highlightOneWeek && isOverOneWeekPending(row);
           const overdueBadge = overdue
             ? '<span class="overdue-badge" title="信件超過兩週未處理">⚠️ 逾期未處理</span>'
-            : '';
+            : (oneWeekHighlight
+              ? '<span class="overdue-week-badge" title="信件超過一週未處理">⏰ 逾一週未處理</span>'
+              : '');
 
           const dataIndex = filteredData.indexOf(row);
           const globalIndex = pageSize === 'all' 
@@ -3014,6 +3091,7 @@
 
           const tr = document.createElement('tr');
           if (overdue) tr.className = 'row-overdue';
+          else if (oneWeekHighlight) tr.className = 'row-overdue-week';
           tr.innerHTML = `
             <td class="row-select-cell">${selectionCell}</td>
             <td>${globalIndex}</td>
@@ -3059,7 +3137,9 @@
           const cardId = `card-${globalIndex}`;
 
           const card = document.createElement('div');
-          card.className = overdue ? 'mobile-card row-overdue' : 'mobile-card';
+          card.className = overdue
+            ? 'mobile-card row-overdue'
+            : (oneWeekHighlight ? 'mobile-card row-overdue-week' : 'mobile-card');
           card.id = cardId;
           card.innerHTML = `
             <div class="mobile-card-header">
