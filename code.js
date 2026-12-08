@@ -1632,6 +1632,8 @@ function extractCaseNumber(subject) {
 }
 
 function extractWarningInfo(text, subject = '') {
+  const safeText = String(text || '');
+  const safeSubject = String(subject || '').trim();
   // 警訊名稱
   const nameRegex = /警訊名稱[：:]\s*(.+)/i;
   // 漏洞說明
@@ -1642,12 +1644,14 @@ function extractWarningInfo(text, subject = '') {
   const platformRegex = /影響平台[：:]\s*(.+)/i;
   // [新增] 影響等級
   const levelRegex = /影響等級[：:]\s*(.+)/i;
+  // [新增] 純文字「【漏洞預警】」同行標題（去除前導空白與全形/半形冒號，不跨換行）
+  const vulnAlertLineRegex = /【漏洞預警】[^\S\r\n]*(?:[：:][^\S\r\n]*)?([^\s：:][^\r\n]*)/;
   
-  const nameMatch = text.match(nameRegex);
-  const descMatch = text.match(descRegex);
-  const contentMatch = text.match(contentRegex);
-  const platformMatch = text.match(platformRegex);
-  const levelMatch = text.match(levelRegex);
+  const nameMatch = safeText.match(nameRegex);
+  const descMatch = safeText.match(descRegex);
+  const contentMatch = safeText.match(contentRegex);
+  const platformMatch = safeText.match(platformRegex);
+  const levelMatch = safeText.match(levelRegex);
   
   const name = (nameMatch && nameMatch[1]) ? nameMatch[1].trim() : null;
   const desc = (descMatch && descMatch[1]) ? descMatch[1].trim() : null;
@@ -1656,10 +1660,11 @@ function extractWarningInfo(text, subject = '') {
   const level = (levelMatch && levelMatch[1]) ? levelMatch[1].trim() : null;
   
   // [修改] 檢查內文或主旨是否包含「DN 與 IP 黑名單」關鍵字（不需要冒號格式）
-  const hasBlacklistKeyword = /DN\s*與\s*IP\s*黑名單/i.test(text) || /DN\s*與\s*IP\s*黑名單/i.test(subject);
+  const hasBlacklistKeyword = /DN\s*與\s*IP\s*黑名單/i.test(safeText) || /DN\s*與\s*IP\s*黑名單/i.test(safeSubject);
   
   // 組合顯示結果
   let displayName = '';
+  let matchFields = [name, desc, content, platform, level].filter(Boolean);
   
   // 優先使用警訊名稱，其次是漏洞說明、內容說明
   if (name) {
@@ -1681,12 +1686,22 @@ function extractWarningInfo(text, subject = '') {
     if (extras.length > 0) {
       displayName += ` (${extras.join(' | ')})`;
     }
+  } else if (safeText.includes('【漏洞預警】')) {
+    // [新增] 備援：純文字含「【漏洞預警】」時，優先取同行後方文字（去除前導冒號），
+    // 同行無文字則改用信件主旨作為警訊名稱，並以整封純文字內文比對資產
+    const vulnAlertMatch = safeText.match(vulnAlertLineRegex);
+    const vulnAlertTitle = (vulnAlertMatch && vulnAlertMatch[1]) ? vulnAlertMatch[1].trim() : '';
+    const fallbackTitle = vulnAlertTitle || safeSubject;
+    if (fallbackTitle) {
+      displayName = fallbackTitle;
+      matchFields = [safeText];
+    }
   }
   
   // 返回物件：包含顯示名稱、主要匹配欄位和是否為黑名單警示
   return {
     displayName: displayName || null,
-    matchFields: [name, desc, content, platform, level].filter(Boolean),
+    matchFields: matchFields,
     isBlacklistAlert: hasBlacklistKeyword  // [新增] 標記是否包含黑名單關鍵字
   };
 }
