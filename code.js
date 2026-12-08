@@ -184,17 +184,20 @@ function handleEmailButtonReply(params) {
       const contentDescription = getContentDescriptionFromMessage(originalMessage);
 
       let replyBody;
+      let replyHtmlBody;
       if (status === '未使用') {
         replyBody = buildNotInUseReplyBody(warningName, matchedAsset, opDisplayName, contentDescription);
+        replyHtmlBody = buildNotInUseReplyHtml(warningName, matchedAsset, opDisplayName, contentDescription);
       } else {
         const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm:ss");
         replyBody = buildProcessedReplyBody(warningName, matchedAsset, opDisplayName, timestamp, contentDescription);
+        replyHtmlBody = buildProcessedReplyHtml(warningName, matchedAsset, opDisplayName, timestamp, contentDescription);
       }
 
       // 依狀態套用對應 CC 設定（未使用 → K 欄 notInUseCc；已處理 → L 欄 processedCc）
       const settings = getSystemSettings();
       const ccList = status === '未使用' ? settings.notInUseCc : settings.processedCc;
-      const replyOptions = {};
+      const replyOptions = { htmlBody: replyHtmlBody };
       if (ccList && ccList.trim()) {
         replyOptions.cc = ccList.trim();
       }
@@ -272,11 +275,14 @@ function handleTestButtonReply(params) {
       );
 
       let replyBody;
+      let replyHtmlBody;
       if (status === '未使用') {
         replyBody = buildNotInUseReplyBody(sampleWarning, sampleAsset, handledOperator, sampleContent);
+        replyHtmlBody = buildNotInUseReplyHtml(sampleWarning, sampleAsset, handledOperator, sampleContent);
       } else {
         const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm:ss");
         replyBody = buildProcessedReplyBody(sampleWarning, sampleAsset, handledOperator, timestamp, sampleContent);
+        replyHtmlBody = buildProcessedReplyHtml(sampleWarning, sampleAsset, handledOperator, timestamp, sampleContent);
       }
 
       // 依狀態套用對應 CC 設定（未使用 → K 欄 notInUseCc；已處理 → L 欄 processedCc），與正式流程一致
@@ -300,6 +306,14 @@ ${replyBody}
 ------------------------------------------------
 
 若以上內容正確，表示互動信回覆流程運作正常。`;
+
+      sendOptions.htmlBody = buildReplyEmailHtmlWrapper([
+        '<p style="margin:0 0 12px 0;">這是一封「測試模擬」郵件（非正式回覆）。</p>',
+        `<p style="margin:0 0 12px 0;">資訊組同仁（最終署名：${escapeHtmlForEmail(handledOperator)}）在測試互動信中點了「${escapeHtmlForEmail(status)}」。<br>實際點擊者（getActiveUser 解析）：${escapeHtmlForEmail(clickerLabel)}<br>在正式流程中，系統會以下列內容回覆原始寄件者：${escapeHtmlForEmail(ccInfo.trim())}</p>`,
+        '<p style="margin:0 0 8px 0;color:#475569;font-size:13px;">----------（將回覆給原始寄件者的內容）----------</p>',
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;margin:16px 0;"><tr><td bgcolor="#f8fafc" style="background-color:#f8fafc;border:1px solid #cbd5e1;padding:16px;">' + replyHtmlBody + '</td></tr></table>',
+        '<p style="margin:0;">若以上內容正確，表示互動信回覆流程運作正常。</p>'
+      ].join(''));
 
       GmailApp.sendEmail(CONFIG.PERSON_A_EMAIL, subject, body, withAlertReplySenderName(sendOptions));
       markTestClickHandled(testId, status, handledOperator);
@@ -349,7 +363,15 @@ function escapeHtmlForEmail(text) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * 將多行文字跳脫後轉成 HTML <br> 換行（相容 Classic Outlook，不依賴 white-space: pre-line）
+ */
+function formatMultilineForEmailHtml(text) {
+  return escapeHtmlForEmail(text).replace(/\r\n|\r|\n/g, '<br>');
 }
 
 /**
@@ -806,15 +828,18 @@ function previewUsageStatusEmail(sheetRow, usageStatus) {
     // 與 applyUsageStatusUpdate 相同的優先序：寄信 > 自動草稿 > 僅標記
     let mode = 'none';
     let body = '';
+    let htmlBody = '';
     if (usageStatus === '未使用') {
       if (settings.notInUseSendEmail) mode = 'send';
       else if (settings.notInUseAutoDraft) mode = 'draft';
       body = buildNotInUseReplyBody(warningName, matchedAsset, userInfo.displayName, contentDescription);
+      htmlBody = buildNotInUseReplyHtml(warningName, matchedAsset, userInfo.displayName, contentDescription);
     } else if (usageStatus === '已處理') {
       if (settings.processedSendEmail) mode = 'send';
       else if (settings.processedAutoDraft) mode = 'draft';
       const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm:ss");
       body = buildProcessedReplyBody(warningName, matchedAsset, userInfo.displayName, timestamp, contentDescription);
+      htmlBody = buildProcessedReplyHtml(warningName, matchedAsset, userInfo.displayName, timestamp, contentDescription);
     } else {
       throw new Error('未知的使用狀態：' + usageStatus);
     }
@@ -826,6 +851,7 @@ function previewUsageStatusEmail(sheetRow, usageStatus) {
       success: true,
       mode: mode,
       body: body,
+      htmlBody: htmlBody,
       usageStatus: usageStatus,
       displayName: userInfo.displayName,
       hasOriginal: Boolean(messageId)
@@ -2150,6 +2176,9 @@ function sendEmailReplyToSenderB(warningName, originalMessage, settings) {
   }
 }
 
+const NOT_IN_USE_STATUS_TEXT = '【未使用】經人工確認，未使用相關產品。';
+const PROCESSED_STATUS_TEXT = '【已處理】經評估確認影響範圍，已依防護建議和建議措施，完成必要之風險處置措施和更新修補。';
+
 /**
  * 產生回覆本文中的「內容說明」區塊；沒有內容時回傳空字串，讓本文與未帶內容說明時完全相同。
  * @param {string} [contentDescription] - extractContentDescription 的結果
@@ -2176,7 +2205,7 @@ function buildNotInUseReplyBody(warningName, matchedAsset, userDisplayName, cont
 已收到漏洞預警通知：
 「${warningName}」
 
-${formatContentDescriptionBlock(contentDescription)}經人工確認，未使用相關產品。
+${formatContentDescriptionBlock(contentDescription)}${NOT_IN_USE_STATUS_TEXT}
 感謝通知。
 
 處理人員：${userDisplayName}
@@ -2201,7 +2230,7 @@ function buildProcessedReplyBody(warningName, matchedAsset, userDisplayName, tim
 關於漏洞預警通知：
 「${warningName}」
 
-${formatContentDescriptionBlock(contentDescription)}經評估確認影響範圍，已依防護建議和建議措施，完成必要之風險處置措施和更新修補。
+${formatContentDescriptionBlock(contentDescription)}${PROCESSED_STATUS_TEXT}
 
 處理人員：${userDisplayName}
 處理時間：${timestamp}
@@ -2209,6 +2238,73 @@ ${formatContentDescriptionBlock(contentDescription)}經評估確認影響範圍�
 如有任何問題，請隨時聯繫。
 
 克霖敬上`.trim();
+}
+
+/**
+ * 包裝回覆信件的 Inline HTML 外殼（相容 Outlook / Gmail）
+ * @param {string} innerHtml
+ * @returns {string}
+ */
+function buildReplyEmailHtmlWrapper(innerHtml) {
+  return `<div style="font-family:'Microsoft JhengHei','PingFang TC',Arial,sans-serif;font-size:14px;line-height:1.75;color:#1f2937;">${innerHtml}</div>`;
+}
+
+/**
+ * 產生「未使用 / 已處理」狀態的語意雙色重點框 HTML（方案 C）
+ * @param {string} text
+ * @param {'notInUse'|'processed'} variant
+ * @returns {string}
+ */
+function buildReplyHighlightHtml(text, variant) {
+  const isNotInUse = variant === 'notInUse';
+  const bg = isNotInUse ? '#fef08a' : '#dcfce7';
+  const border = isNotInUse ? '#d97706' : '#15803d';
+  const textColor = isNotInUse ? '#111827' : '#14532d';
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;margin:14px 0;"><tr><td bgcolor="${bg}" style="background-color:${bg};border-left:4px solid ${border};padding:10px 14px;font-family:'Microsoft JhengHei','PingFang TC',Arial,sans-serif;font-size:15px;line-height:1.65;color:${textColor};"><span style="font-weight:700;text-decoration:underline;color:${textColor};"><strong><u>${escapeHtmlForEmail(text)}</u></strong></span></td></tr></table>`;
+}
+
+/**
+ * 產生 HTML 回覆信件中的「內容說明」段落；沒有內容時回傳空字串
+ * @param {string} [contentDescription]
+ * @returns {string}
+ */
+function formatContentDescriptionHtmlBlock(contentDescription) {
+  const content = String(contentDescription || '').trim();
+  return content
+    ? `<p style="margin:0 0 12px 0;">內容說明：<br>${formatMultilineForEmailHtml(content)}</p>`
+    : '';
+}
+
+/**
+ * 建立「未使用」情境的 HTML 回覆本文（方案 C）
+ */
+function buildNotInUseReplyHtml(warningName, matchedAsset, userDisplayName, contentDescription) {
+  const innerHtml = [
+    '<p style="margin:0 0 12px 0;">您好，</p>',
+    `<p style="margin:0 0 12px 0;">已收到漏洞預警通知：<br>「${escapeHtmlForEmail(warningName)}」</p>`,
+    formatContentDescriptionHtmlBlock(contentDescription),
+    buildReplyHighlightHtml(NOT_IN_USE_STATUS_TEXT, 'notInUse'),
+    '<p style="margin:0 0 12px 0;">感謝通知。</p>',
+    `<p style="margin:0 0 12px 0;">處理人員：${escapeHtmlForEmail(userDisplayName)}</p>`,
+    '<p style="margin:0;">克霖敬上</p>'
+  ].join('');
+  return buildReplyEmailHtmlWrapper(innerHtml);
+}
+
+/**
+ * 建立「已處理」情境的 HTML 回覆本文（方案 C）
+ */
+function buildProcessedReplyHtml(warningName, matchedAsset, userDisplayName, timestamp, contentDescription) {
+  const innerHtml = [
+    '<p style="margin:0 0 12px 0;">您好，</p>',
+    `<p style="margin:0 0 12px 0;">關於漏洞預警通知：<br>「${escapeHtmlForEmail(warningName)}」</p>`,
+    formatContentDescriptionHtmlBlock(contentDescription),
+    buildReplyHighlightHtml(PROCESSED_STATUS_TEXT, 'processed'),
+    `<p style="margin:0 0 12px 0;">處理人員：${escapeHtmlForEmail(userDisplayName)}<br>處理時間：${escapeHtmlForEmail(timestamp)}</p>`,
+    '<p style="margin:0 0 12px 0;">如有任何問題，請隨時聯繫。</p>',
+    '<p style="margin:0;">克霖敬上</p>'
+  ].join('');
+  return buildReplyEmailHtmlWrapper(innerHtml);
 }
 
 /**
@@ -2222,10 +2318,12 @@ ${formatContentDescriptionBlock(contentDescription)}經評估確認影響範圍�
  */
 function sendEmailForNotInUse(warningName, matchedAsset, userInfo, originalMessage, settings) {
   try {
-    const replyBody = buildNotInUseReplyBody(warningName, matchedAsset, userInfo.displayName, getContentDescriptionFromMessage(originalMessage));
+    const contentDescription = getContentDescriptionFromMessage(originalMessage);
+    const replyBody = buildNotInUseReplyBody(warningName, matchedAsset, userInfo.displayName, contentDescription);
+    const replyHtmlBody = buildNotInUseReplyHtml(warningName, matchedAsset, userInfo.displayName, contentDescription);
 
-    // 組合回覆選項，包含 CC
-    const replyOptions = {};
+    // 組合回覆選項，包含 CC 與 HTML 內文
+    const replyOptions = { htmlBody: replyHtmlBody };
     if (settings.notInUseCc && settings.notInUseCc.trim()) {
       replyOptions.cc = settings.notInUseCc.trim();
     }
@@ -2236,7 +2334,7 @@ function sendEmailForNotInUse(warningName, matchedAsset, userInfo, originalMessa
     } else {
       // 無法找到原始郵件，發送獨立郵件
       const subject = `[無需處理] ${warningName}`;
-      const sendOptions = {};
+      const sendOptions = { htmlBody: replyHtmlBody };
       if (settings.notInUseCc && settings.notInUseCc.trim()) {
         sendOptions.cc = settings.notInUseCc.trim();
       }
@@ -2267,10 +2365,12 @@ function sendEmailForNotInUse(warningName, matchedAsset, userInfo, originalMessa
  */
 function sendEmailForProcessed(warningName, matchedAsset, userInfo, timestamp, originalMessage, settings) {
   try {
-    const replyBody = buildProcessedReplyBody(warningName, matchedAsset, userInfo.displayName, timestamp, getContentDescriptionFromMessage(originalMessage));
+    const contentDescription = getContentDescriptionFromMessage(originalMessage);
+    const replyBody = buildProcessedReplyBody(warningName, matchedAsset, userInfo.displayName, timestamp, contentDescription);
+    const replyHtmlBody = buildProcessedReplyHtml(warningName, matchedAsset, userInfo.displayName, timestamp, contentDescription);
 
-    // 組合回覆選項，包含 CC
-    const replyOptions = {};
+    // 組合回覆選項，包含 CC 與 HTML 內文
+    const replyOptions = { htmlBody: replyHtmlBody };
     if (settings.processedCc && settings.processedCc.trim()) {
       replyOptions.cc = settings.processedCc.trim();
     }
@@ -2281,7 +2381,7 @@ function sendEmailForProcessed(warningName, matchedAsset, userInfo, timestamp, o
     } else {
       // 無法找到原始郵件，發送獨立郵件
       const subject = `[已處理] ${warningName}`;
-      const sendOptions = {};
+      const sendOptions = { htmlBody: replyHtmlBody };
       if (settings.processedCc && settings.processedCc.trim()) {
         sendOptions.cc = settings.processedCc.trim();
       }
@@ -2311,15 +2411,17 @@ function sendEmailForProcessed(warningName, matchedAsset, userInfo, timestamp, o
  */
 function createDraftForNotInUse(warningName, matchedAsset, userInfo, originalMessage, settings) {
   try {
-    const replyBody = buildNotInUseReplyBody(warningName, matchedAsset, userInfo.displayName, getContentDescriptionFromMessage(originalMessage));
+    const contentDescription = getContentDescriptionFromMessage(originalMessage);
+    const replyBody = buildNotInUseReplyBody(warningName, matchedAsset, userInfo.displayName, contentDescription);
+    const replyHtmlBody = buildNotInUseReplyHtml(warningName, matchedAsset, userInfo.displayName, contentDescription);
 
     if (originalMessage) {
       // 在原始執行緒建立回覆草稿
-      originalMessage.getThread().createDraftReply(replyBody, withAlertSenderName());
+      originalMessage.getThread().createDraftReply(replyBody, withAlertSenderName({ htmlBody: replyHtmlBody }));
     } else {
       // 無法找到原始郵件，建立獨立草稿
       const subject = `[無需處理] ${warningName}`;
-      GmailApp.createDraft(CONFIG.SENDER_B_EMAILS[0] || '', subject, replyBody, withAlertSenderName());
+      GmailApp.createDraft(CONFIG.SENDER_B_EMAILS[0] || '', subject, replyBody, withAlertSenderName({ htmlBody: replyHtmlBody }));
     }
     
     if (settings.chatNotify) {
@@ -2345,15 +2447,17 @@ function createDraftForNotInUse(warningName, matchedAsset, userInfo, originalMes
  */
 function createDraftForProcessed(warningName, matchedAsset, userInfo, timestamp, originalMessage, settings) {
   try {
-    const replyBody = buildProcessedReplyBody(warningName, matchedAsset, userInfo.displayName, timestamp, getContentDescriptionFromMessage(originalMessage));
+    const contentDescription = getContentDescriptionFromMessage(originalMessage);
+    const replyBody = buildProcessedReplyBody(warningName, matchedAsset, userInfo.displayName, timestamp, contentDescription);
+    const replyHtmlBody = buildProcessedReplyHtml(warningName, matchedAsset, userInfo.displayName, timestamp, contentDescription);
 
     if (originalMessage) {
       // 在原始執行緒建立回覆草稿
-      originalMessage.getThread().createDraftReply(replyBody, withAlertSenderName());
+      originalMessage.getThread().createDraftReply(replyBody, withAlertSenderName({ htmlBody: replyHtmlBody }));
     } else {
       // 無法找到原始郵件，建立獨立草稿
       const subject = `[已處理] ${warningName}`;
-      GmailApp.createDraft(CONFIG.SENDER_B_EMAILS[0] || '', subject, replyBody, withAlertSenderName());
+      GmailApp.createDraft(CONFIG.SENDER_B_EMAILS[0] || '', subject, replyBody, withAlertSenderName({ htmlBody: replyHtmlBody }));
     }
     
     if (settings.chatNotify) {
@@ -2487,17 +2591,7 @@ ${testData.originalEmailBody}
   console.log('');
   console.log('郵件內容:');
   console.log('---');
-  console.log(`您好，
-
-已收到漏洞預警通知：
-「${testData.warningName}」
-
-經人工確認，未使用相關產品。
-感謝通知。
-
-處理人員：${userInfo.displayName}
-
-克霖敬上`);
+  console.log(buildNotInUseReplyBody(testData.warningName, testData.matchedAsset, userInfo.displayName));
   console.log('---');
   console.log('');
   
@@ -2510,19 +2604,7 @@ ${testData.originalEmailBody}
   console.log('');
   console.log('郵件內容:');
   console.log('---');
-  console.log(`您好，
-
-關於漏洞預警通知：
-「${testData.warningName}」
-
-經評估確認影響範圍，已依防護建議和建議措施，完成必要之風險處置措施和更新修補。
-
-處理人員：${userInfo.displayName}
-處理時間：${testData.timestamp}
-
-如有任何問題，請隨時聯繫。
-
-克霖敬上`);
+  console.log(buildProcessedReplyBody(testData.warningName, testData.matchedAsset, userInfo.displayName, testData.timestamp));
   console.log('---');
   console.log('');
   

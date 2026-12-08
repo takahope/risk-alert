@@ -1507,6 +1507,11 @@
         color: #333;
       }
 
+      .usage-email-body.is-html {
+        background: #ffffff;
+        white-space: normal;
+      }
+
       .confirm-dialog .dialog-actions .btn-copy {
         padding: 10px 16px;
         border: 1px solid var(--primary-color, #1a73e8);
@@ -3475,7 +3480,7 @@
           <div class="confirm-dialog usage-email-dialog">
             <h4>${title}</h4>
             <p>${intro}</p>
-            <pre class="usage-email-body" id="usage-email-body"></pre>
+            <div class="usage-email-body" id="usage-email-body"></div>
             <div class="dialog-actions">
               <button class="btn-copy" type="button">📋 複製</button>
               <button class="btn-cancel" type="button">取消</button>
@@ -3483,8 +3488,15 @@
             </div>
           </div>
         `;
-        // 以 textContent 寫入內文，避免警訊文字中的 HTML 字元造成注入或破版
-        overlay.querySelector('#usage-email-body').textContent = preview.body || '';
+        const bodyEl = overlay.querySelector('#usage-email-body');
+        if (preview.htmlBody) {
+          bodyEl.classList.add('is-html');
+          // preview.htmlBody 由後端以 escapeHtmlForEmail 嚴格跳脫後組裝，可直接呈現實際寄出樣式
+          bodyEl.innerHTML = preview.htmlBody;
+        } else {
+          // 無 HTML 內容時退回 textContent，避免注入或破版
+          bodyEl.textContent = preview.body || '';
+        }
 
         const closeOverlay = () => {
           overlay.remove();
@@ -3500,12 +3512,25 @@
 
         overlay.querySelector('.btn-copy').addEventListener('click', function() {
           const text = preview.body || '';
+          const html = preview.htmlBody || '';
           const btn = this;
           const done = () => {
             btn.textContent = '✅ 已複製';
             setTimeout(() => { btn.textContent = '📋 複製'; }, 2000);
           };
-          if (navigator.clipboard && navigator.clipboard.writeText) {
+          if (html && navigator.clipboard && navigator.clipboard.write && typeof ClipboardItem !== 'undefined') {
+            const item = new ClipboardItem({
+              'text/html': new Blob([html], { type: 'text/html' }),
+              'text/plain': new Blob([text], { type: 'text/plain' })
+            });
+            navigator.clipboard.write([item]).then(done).catch(() => {
+              if (navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+              } else {
+                fallbackCopy(text, done);
+              }
+            });
+          } else if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
           } else {
             fallbackCopy(text, done);
