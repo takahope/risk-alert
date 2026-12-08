@@ -16,6 +16,7 @@ const CONFIG = {
   ],
   
   PERSON_A_EMAIL: 'eric@du.tw',
+  PERSON_B_EMAIL: 'test@example.com', // 互動測試信專用收件人（僅寄給此信箱，不附加 CC）
   SPREADSHEET_ID: '1uRyOZecs0GoQ7QMI', 
   SHEET_NAME: 'Sheet1', // 資產清單
   LOG_SHEET_NAME: 'SystemLogs', // [新增] 用於儲存比對紀錄的工作表名稱

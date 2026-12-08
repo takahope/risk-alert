@@ -230,12 +230,12 @@ function handleEmailButtonReply(params) {
 
 /**
  * 處理測試互動信按鈕點擊：不回覆真實原始寄件者，而是把「將回覆給原始寄件者的內容」
- * 模擬寄一封到 PERSON_A_EMAIL，方便端到端驗證。
+ * 模擬僅寄一封到 PERSON_A_EMAIL（不附加 CC），方便端到端驗證且不打擾他人。
  */
 function handleTestButtonReply(params) {
   try {
     const status = params.status;
-    const op = params.op || CONFIG.PERSON_A_EMAIL;
+    const op = params.op || CONFIG.PERSON_B_EMAIL || CONFIG.PERSON_A_EMAIL;
     const testId = params.testId || '';
 
     const lock = LockService.getScriptLock();
@@ -247,6 +247,15 @@ function handleTestButtonReply(params) {
           '測試已處理',
           `此輪測試已由 ${handledTestClick.operator || '其他同仁'} 點選「${handledTestClick.status || '未知狀態'}」。\n本次點擊未再次寄送模擬回覆信。`,
           false
+        );
+      }
+
+      const personAEmail = String(CONFIG.PERSON_A_EMAIL || '').trim();
+      if (!personAEmail) {
+        return renderActionResultPage(
+          '測試設定未完成',
+          '尚未在 env.js 設定 CONFIG.PERSON_A_EMAIL，無法寄送測試模擬回覆信。',
+          true
         );
       }
 
@@ -285,14 +294,13 @@ function handleTestButtonReply(params) {
         replyHtmlBody = buildProcessedReplyHtml(sampleWarning, sampleAsset, handledOperator, timestamp, sampleContent);
       }
 
-      // 依狀態套用對應 CC 設定（未使用 → K 欄 notInUseCc；已處理 → L 欄 processedCc），與正式流程一致
+      // 測試模式絕不實際寄送 CC，僅於信件內文列出正式流程預期會套用的 CC 設定供核對
       const settings = getSystemSettings();
-      const ccList = status === '未使用' ? settings.notInUseCc : settings.processedCc;
+      const plannedCc = String((status === '未使用' ? settings.notInUseCc : settings.processedCc) || '').trim();
       const sendOptions = {};
-      if (ccList && ccList.trim()) {
-        sendOptions.cc = ccList.trim();
-      }
-      const ccInfo = sendOptions.cc ? `\n預期 CC：${sendOptions.cc}` : '\n預期 CC：（未設定）';
+      const ccInfo = plannedCc
+        ? `\n預期正式流程 CC：${plannedCc}（測試模式不實際寄送 CC）`
+        : '\n預期正式流程 CC：（未設定）';
 
       const subject = `[測試回覆模擬] 資訊組點選「${status}」將回覆給原始寄件者的內容`;
       const body = `這是一封「測試模擬」郵件（非正式回覆）。
@@ -315,12 +323,12 @@ ${replyBody}
         '<p style="margin:0;">若以上內容正確，表示互動信回覆流程運作正常。</p>'
       ].join(''));
 
-      GmailApp.sendEmail(CONFIG.PERSON_A_EMAIL, subject, body, withAlertReplySenderName(sendOptions));
+      GmailApp.sendEmail(personAEmail, subject, body, withAlertReplySenderName(sendOptions));
       markTestClickHandled(testId, status, handledOperator);
 
       return renderActionResultPage(
         `測試成功：${status}`,
-        `已將模擬回覆內容寄到 ${CONFIG.PERSON_A_EMAIL}，請至該信箱確認回覆樣態。\n實際點擊者（getActiveUser 解析）：${clickerLabel}`,
+        `已將模擬回覆內容僅寄到 ${personAEmail}（不附加 CC），請至該信箱確認回覆樣態。\n實際點擊者（getActiveUser 解析）：${clickerLabel}`,
         false
       );
     } finally {
@@ -421,7 +429,7 @@ function buildInteractiveNotifyHtml(opts) {
   const doneBtn = buildActionButton('已處理', '#188038', '已處理', msgId, opts.op, opts.isTest, opts.testId);
 
   const testBanner = opts.isTest
-    ? `<div style="background:#fff3cd; color:#8a6d00; padding:10px 14px; border-radius:6px; margin-bottom:16px; font-size:14px;">這是一封<strong>測試互動信</strong>。第一個有效點擊會將「將回覆給原始寄件者的內容」模擬寄到 ${escapeHtmlForEmail(CONFIG.PERSON_A_EMAIL)}；同一輪測試後續點擊只會顯示已處理，不會再次寄信。</div>`
+    ? `<div style="background:#fff3cd; color:#8a6d00; padding:10px 14px; border-radius:6px; margin-bottom:16px; font-size:14px;">這是一封<strong>測試互動信</strong>（僅寄給測試收件人，不附加 CC）。第一個有效點擊會將「將回覆給原始寄件者的內容」僅模擬寄到 ${escapeHtmlForEmail(CONFIG.PERSON_A_EMAIL)}（不附加 CC）；同一輪測試後續點擊只會顯示已處理，不會再次寄信。</div>`
     : '';
 
   let reminderBanner = '';
@@ -566,19 +574,20 @@ function deliverInteractiveNotify(warningName, matchedAsset, originalMessage, se
 }
 
 /**
- * 寄送互動「測試」信到目前設定的主要收件人（供 google.script.run 呼叫）
+ * 寄送互動「測試」信給 CONFIG.PERSON_B_EMAIL（不附加 CC，供 google.script.run 呼叫）
  * @returns {Object} { success, recipient, error }
  */
 function sendTestInteractiveEmail() {
   try {
     const settings = getSystemSettings();
-    const recipientInfo = getPrimaryRecipientInfo(settings);
+    const recipientInfo = getTestRecipientInfo();
     const sendMode = normalizeInteractiveSendMode(settings.interactiveSendMode);
     const testId = Utilities.getUuid();
 
     const subject = '【測試】資安預警互動確認信';
     const plainBody = '這是一封測試互動確認信，請以支援 HTML 的郵件用戶端開啟以顯示確認按鈕。';
 
+    // 測試信絕不呼叫 buildInteractiveEmailOptions，確保不附加任何 CC
     if (sendMode === 'perRecipient') {
       recipientInfo.list.forEach(recipient => {
         const htmlBody = buildInteractiveNotifyHtml({
@@ -589,7 +598,7 @@ function sendTestInteractiveEmail() {
           isTest: true,
           testId: testId
         });
-        GmailApp.sendEmail(recipient, subject, plainBody, buildInteractiveEmailOptions(htmlBody, settings));
+        GmailApp.sendEmail(recipient, subject, plainBody, withAlertSenderName({ htmlBody: htmlBody }));
       });
     } else {
       const htmlBody = buildInteractiveNotifyHtml({
@@ -600,7 +609,7 @@ function sendTestInteractiveEmail() {
         isTest: true,
         testId: testId
       });
-      GmailApp.sendEmail(recipientInfo.display, subject, plainBody, buildInteractiveEmailOptions(htmlBody, settings));
+      GmailApp.sendEmail(recipientInfo.display, subject, plainBody, withAlertSenderName({ htmlBody: htmlBody }));
     }
 
     return { success: true, recipient: recipientInfo.display };
@@ -622,6 +631,22 @@ function getPrimaryRecipientInfo(settings) {
   const source = (settings && settings.assetHitRecipients) || CONFIG.PERSON_A_EMAIL || '';
   const list = parseEmailList(source);
   if (list.length === 0) throw new Error('尚未設定主要收件人');
+  return {
+    list: list,
+    primary: list[0],
+    display: list.join(', ')
+  };
+}
+
+/**
+ * 取得互動測試信專用收件人（僅讀取 CONFIG.PERSON_B_EMAIL，絕不退回正式主要收件人清單）
+ * @returns {{list: string[], primary: string, display: string}}
+ */
+function getTestRecipientInfo() {
+  const list = parseEmailList(CONFIG.PERSON_B_EMAIL || '');
+  if (list.length === 0) {
+    throw new Error('尚未在 env.js 設定 CONFIG.PERSON_B_EMAIL（測試收件人）');
+  }
   return {
     list: list,
     primary: list[0],
@@ -2694,6 +2719,7 @@ function testShowCurrentSettings() {
   console.log('');
   console.log('【郵件收件者設定】');
   console.log(`  Person A: ${CONFIG.PERSON_A_EMAIL}`);
+  console.log(`  Person B (測試互動信收件人): ${CONFIG.PERSON_B_EMAIL || '（未設定）'}`);
   console.log(`  寄件者篩選: ${CONFIG.SENDER_B_EMAILS.join(', ')}`);
   console.log(`  標題關鍵字: ${CONFIG.SUBJECT_KEYWORDS.join(', ')}`);
   console.log('');

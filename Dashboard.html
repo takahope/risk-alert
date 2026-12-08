@@ -2221,8 +2221,8 @@
             <!-- 寄送互動測試信 -->
             <div class="settings-cc-row">
               <div class="settings-cc-label">🧪 互動信測試</div>
-              <button type="button" class="settings-test-btn" onclick="sendInteractiveTest(this)">📧 寄送互動測試信到主要收件人</button>
-              <div class="settings-cc-hint">寄一封互動測試信到上方主要收件人；點擊信中按鈕後，系統會把「將回覆給原始寄件者的內容」模擬寄到 PERSON_A_EMAIL 供確認。</div>
+              <button type="button" class="settings-test-btn" onclick="sendInteractiveTest(this)">📧 寄送互動測試信（僅寄給 PERSON_B_EMAIL）</button>
+              <div class="settings-cc-hint">寄一封互動測試信到後端設定的 PERSON_B_EMAIL（不附加 CC）；點擊信中按鈕後，系統會把「將回覆給原始寄件者的內容」僅模擬寄到 PERSON_A_EMAIL（不附加 CC）供確認。</div>
             </div>
 
             <!-- 手動執行逾期兩週自動補寄檢查 -->
@@ -3853,7 +3853,7 @@
         }).updateInteractiveSendMode(mode);
       }
 
-      // 寄送互動測試信到主要收件人
+      // 寄送互動測試信（僅寄給 PERSON_B_EMAIL，不附加 CC）
       function sendInteractiveTest(btn) {
         const original = btn.textContent;
         btn.disabled = true;
